@@ -1148,117 +1148,171 @@
     let cameraStream = null;
     let confirmCallback = null;
 
+    // Scanner interactive state (source canvas, 4 fiducial corners, sensitivity)
+    const scanState = {
+      sourceCanvas: null,
+      corners: null, // { tl: {x,y}, tr: {x,y}, br: {x,y}, bl: {x,y} }
+      sensitivity: 75,
+      draggingCorner: null,
+      autoDetected: false
+    };
+
     /**
-     * Load saved state from localStorage or initialize default answer keys.
+     * Load application state from localStorage safely.
      */
     function loadState() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          appState = {
-            ...appState,
-            ...parsed,
-            kop: { ...appState.kop, ...(parsed.kop || {}) },
-            sheet: { ...appState.sheet, ...(parsed.sheet || {}) },
-            answerKeys: Array.isArray(parsed.answerKeys) ? parsed.answerKeys : [],
-            students: Array.isArray(parsed.students) ? parsed.students : []
-          };
+          if (parsed && typeof parsed === 'object') {
+            appState.kop = { ...appState.kop, ...(parsed.kop || {}) };
+            appState.sheet = { ...appState.sheet, ...(parsed.sheet || {}) };
+            appState.answerKeys = Array.isArray(parsed.answerKeys) ? parsed.answerKeys : [];
+            appState.students = Array.isArray(parsed.students) ? parsed.students : [];
+          }
         }
       } catch (err) {
-        console.error('Gagal memuat data tersimpan:', err);
+        console.warn('Gagal memuat state dari localStorage:', err);
       }
-      normalizeAnswerKeys(true);
+      ensureAnswerKeysLength(true);
+      regradeAllStudents();
     }
 
     /**
-     * Save current state to localStorage.
+     * Persist application state to localStorage.
      */
     function saveState() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
       } catch (err) {
-        console.error('Gagal menyimpan data:', err);
+        console.warn('Gagal menyimpan state ke localStorage:', err);
       }
-      updateHeaderStatus();
     }
 
     /**
-     * Ensure answerKeys array matches questionCount and valid option letters.
+     * Ensure answerKeys array matches questionCount and valid optionCount.
      */
-    function normalizeAnswerKeys(fillDefaultsIfEmpty = false) {
-      const qCount = Number(appState.sheet.questionCount);
-      const validOpts = OPTION_LETTERS.slice(0, Number(appState.sheet.optionCount));
-      const newKeys = [];
+    function ensureAnswerKeysLength(fillDefaultIfEmpty = false) {
+      const qCount = Number(appState.sheet.questionCount) || 20;
+      const optCount = Number(appState.sheet.optionCount) || 5;
+      const validLetters = OPTION_LETTERS.slice(0, optCount);
+
+      if (!Array.isArray(appState.answerKeys)) {
+        appState.answerKeys = [];
+      }
+
+      const isAllEmpty = appState.answerKeys.every(k => !k);
+      const nextKeys = [];
       for (let i = 0; i < qCount; i++) {
-        const existing = appState.answerKeys[i];
-        if (existing && validOpts.includes(existing)) {
-          newKeys.push(existing);
-        } else if (fillDefaultsIfEmpty && appState.answerKeys.length === 0) {
-          // Provide deterministic default keys on very first launch so user can test immediately
-          newKeys.push(validOpts[i % validOpts.length]);
+        let k = appState.answerKeys[i] || '';
+        if (k && !validLetters.includes(k)) {
+          k = '';
+        }
+        if (!k && fillDefaultIfEmpty && isAllEmpty) {
+          k = validLetters[i % validLetters.length];
+        }
+        nextKeys.push(k);
+      }
+      appState.answerKeys = nextKeys;
+    }
+
+    /**
+     * Grade an array of student answers against current answerKeys and KKM.
+     */
+    function gradeAnswers(answers) {
+      const qCount = Number(appState.sheet.questionCount) || 20;
+      const kkm = Number(appState.kop.kkm) || 75;
+      let correct = 0;
+      let wrong = 0;
+      let blank = 0;
+
+      for (let i = 0; i < qCount; i++) {
+        const ans = answers[i] || '';
+        const key = appState.answerKeys[i] || '';
+        if (!ans) {
+          blank++;
+        } else if (key && ans === key) {
+          correct++;
         } else {
-          newKeys.push('');
+          wrong++;
         }
       }
-      appState.answerKeys = newKeys;
+
+      const score = qCount > 0 ? Number(((correct / qCount) * 100).toFixed(1)) : 0;
+      const passed = score >= kkm;
+      return { correct, wrong, blank, score, passed };
+    }
+
+    /**
+     * Recompute scores for all stored students when keys or KKM change.
+     */
+    function regradeAllStudents() {
+      appState.students.forEach(s => {
+        const res = gradeAnswers(s.answers || []);
+        s.correct = res.correct;
+        s.wrong = res.wrong;
+        s.blank = res.blank;
+        s.score = res.score;
+        s.passed = res.passed;
+      });
     }
 
     /* ========================================================================
-       2. UI UTILITIES (TOASTS, MODALS, NAVIGATION)
+       2. UI NOTIFICATIONS, MODALS & NAVIGATION
        ======================================================================== */
     function showToast(message, type = 'info') {
       const container = document.getElementById('toast-container');
-      const toast = document.createElement('div');
-      const colors = {
-        success: 'bg-pixel-green text-cream-50 border-navy-900',
-        error: 'bg-pixel-red text-cream-50 border-navy-900',
-        warning: 'bg-pixel-amber text-navy-900 border-navy-900',
-        info: 'bg-navy-900 text-skybit-300 border-skybit-400'
+      if (!container) return;
+
+      const colorMap = {
+        success: 'bg-pixel-green text-cream-50',
+        error: 'bg-pixel-red text-cream-50',
+        warning: 'bg-pixel-amber text-navy-900',
+        info: 'bg-navy-900 text-skybit-300'
       };
-      toast.className = `${colors[type] || colors.info} border-3 rounded px-3.5 py-2.5 shadow-[4px_4px_0px_#0A1221] text-xs font-bold pointer-events-auto transition-all duration-200`;
+
+      const toast = document.createElement('div');
+      toast.className = `${colorMap[type] || colorMap.info} border-2 border-navy-900 shadow-[3px_3px_0px_#101D35] rounded px-3 py-2.5 text-xs font-bold pointer-events-auto transition-opacity duration-200`;
       toast.textContent = message;
       container.appendChild(toast);
+
       setTimeout(() => {
         toast.style.opacity = '0';
-        toast.style.transform = 'translateX(20px)';
         setTimeout(() => toast.remove(), 220);
-      }, 2800);
+      }, 3000);
     }
 
-    function openConfirmModal(title, message, onConfirm) {
+    function openConfirm(title, message, onConfirm) {
       document.getElementById('confirm-title').textContent = title;
       document.getElementById('confirm-message').textContent = message;
       confirmCallback = onConfirm;
       document.getElementById('modal-confirm').classList.remove('hidden');
     }
 
-    document.getElementById('confirm-ok-btn').addEventListener('click', () => {
-      closeModal('modal-confirm');
-      if (typeof confirmCallback === 'function') {
-        confirmCallback();
-      }
-      confirmCallback = null;
-    });
-
-    function closeModal(id) {
-      document.getElementById(id).classList.add('hidden');
+    function closeModal(modalId) {
+      const el = document.getElementById(modalId);
+      if (el) el.classList.add('hidden');
+      if (modalId === 'modal-confirm') confirmCallback = null;
     }
 
-    /**
-     * Switch main bottom navigation tabs.
-     */
+    document.getElementById('confirm-ok-btn').addEventListener('click', () => {
+      const cb = confirmCallback;
+      closeModal('modal-confirm');
+      if (typeof cb === 'function') cb();
+    });
+
     function switchTab(tabName) {
       const tabs = ['config', 'scan', 'results', 'analysis'];
-      tabs.forEach(t => {
-        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tabName);
-        document.getElementById(`nav-${t}`).classList.toggle('active', t === tabName);
-      });
-
-      // Stop camera if leaving scan tab
-      if (tabName !== 'scan') {
+      if (tabName !== 'scan' && cameraStream) {
         stopCamera();
       }
+      tabs.forEach(t => {
+        const sec = document.getElementById(`tab-${t}`);
+        const nav = document.getElementById(`nav-${t}`);
+        if (sec) sec.classList.toggle('hidden', t !== tabName);
+        if (nav) nav.classList.toggle('active', t === tabName);
+      });
 
       if (tabName === 'config') {
         renderSheetPreview();
@@ -1272,84 +1326,102 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    /**
-     * Switch sub-tabs inside Configuration.
-     */
-    function switchConfigSubtab(sub) {
-      ['kop', 'kunci', 'preview'].forEach(s => {
-        document.getElementById(`config-sub-${s}`).classList.toggle('hidden', s !== sub);
-        document.getElementById(`subtab-btn-${s}`).classList.toggle('active', s === sub);
+    function switchConfigSubtab(subName) {
+      const subs = ['kop', 'kunci', 'preview'];
+      subs.forEach(s => {
+        const panel = document.getElementById(`config-sub-${s}`);
+        const btn = document.getElementById(`subtab-btn-${s}`);
+        if (panel) panel.classList.toggle('hidden', s !== subName);
+        if (btn) btn.classList.toggle('active', s === subName);
       });
-      if (sub === 'kunci') {
+
+      if (subName === 'kunci') {
         renderAnswerKeyGrid();
-      } else if (sub === 'preview') {
+      } else if (subName === 'preview') {
         renderSheetPreview();
       }
     }
 
-    function updateHeaderStatus() {
-      const filledKeys = appState.answerKeys.filter(k => k !== '').length;
-      document.getElementById('header-exam-meta').textContent =
-        `${appState.kop.subject || 'Mata Pelajaran'} • ${appState.kop.className || 'Kelas'}`;
-      document.getElementById('header-key-status').textContent =
-        `Kunci: ${filledKeys}/${appState.sheet.questionCount}`;
-      document.getElementById('header-student-count').textContent = appState.students.length;
-    }
-
     /* ========================================================================
-       3. CONFIGURATION & ANSWER KEY LOGIC
+       3. CONFIGURATION: KOP, SHEET SETTINGS & ANSWER KEYS
        ======================================================================== */
     function populateConfigInputs() {
-      document.getElementById('inp-school').value = appState.kop.school;
-      document.getElementById('inp-title').value = appState.kop.title;
-      document.getElementById('inp-subject').value = appState.kop.subject;
-      document.getElementById('inp-class').value = appState.kop.className;
-      document.getElementById('inp-kkm').value = appState.kop.kkm;
+      document.getElementById('inp-school').value = appState.kop.school || '';
+      document.getElementById('inp-title').value = appState.kop.title || '';
+      document.getElementById('inp-subject').value = appState.kop.subject || '';
+      document.getElementById('inp-class').value = appState.kop.className || '';
+      document.getElementById('inp-kkm').value = appState.kop.kkm || 75;
 
-      document.getElementById('inp-nis-digits').value = appState.sheet.nisDigits;
-      document.getElementById('inp-q-count').value = appState.sheet.questionCount;
-      document.getElementById('inp-options').value = appState.sheet.optionCount;
-      document.getElementById('inp-columns').value = appState.sheet.columns;
+      document.getElementById('inp-nis-digits').value = String(appState.sheet.nisDigits || 6);
+      document.getElementById('inp-q-count').value = String(appState.sheet.questionCount || 20);
+      document.getElementById('inp-options').value = String(appState.sheet.optionCount || 5);
+      document.getElementById('inp-columns').value = String(appState.sheet.columns || 2);
     }
 
-    function updateConfigFromUI(rebuildKeys = false) {
-      appState.kop.school = document.getElementById('inp-school').value.trim();
-      appState.kop.title = document.getElementById('inp-title').value.trim();
-      appState.kop.subject = document.getElementById('inp-subject').value.trim();
-      appState.kop.className = document.getElementById('inp-class').value.trim();
+    function updateConfigFromUI(shouldUpdateKeys = false) {
+      appState.kop.school = document.getElementById('inp-school').value.trim() || 'NAMA SEKOLAH';
+      appState.kop.title = document.getElementById('inp-title').value.trim() || 'UJIAN PILIHAN GANDA';
+      appState.kop.subject = document.getElementById('inp-subject').value.trim() || 'Mata Pelajaran';
+      appState.kop.className = document.getElementById('inp-class').value.trim() || '-';
       appState.kop.kkm = Math.min(100, Math.max(1, Number(document.getElementById('inp-kkm').value) || 75));
 
-      appState.sheet.nisDigits = Number(document.getElementById('inp-nis-digits').value);
-      appState.sheet.questionCount = Number(document.getElementById('inp-q-count').value);
-      appState.sheet.optionCount = Number(document.getElementById('inp-options').value);
-      appState.sheet.columns = Number(document.getElementById('inp-columns').value);
+      appState.sheet.nisDigits = Number(document.getElementById('inp-nis-digits').value) || 6;
+      appState.sheet.questionCount = Number(document.getElementById('inp-q-count').value) || 20;
+      appState.sheet.optionCount = Number(document.getElementById('inp-options').value) || 5;
+      appState.sheet.columns = Number(document.getElementById('inp-columns').value) || 2;
 
-      if (rebuildKeys) {
-        normalizeAnswerKeys(false);
+      if (shouldUpdateKeys) {
+        ensureAnswerKeysLength(false);
         renderAnswerKeyGrid();
       }
+      regradeAllStudents();
       saveState();
+      updateHeaderStatus();
       renderSheetPreview();
+    }
+
+    function updateHeaderStatus() {
+      const metaEl = document.getElementById('header-exam-meta');
+      if (metaEl) {
+        metaEl.textContent = `${appState.kop.subject} • Kelas ${appState.kop.className}`;
+      }
+      const filledCount = appState.answerKeys.filter(Boolean).length;
+      const qCount = appState.sheet.questionCount;
+      const keyStatusEl = document.getElementById('header-key-status');
+      if (keyStatusEl) {
+        keyStatusEl.textContent = `Kunci: ${filledCount}/${qCount}`;
+      }
+      const filledLabel = document.getElementById('key-filled-label');
+      if (filledLabel) {
+        filledLabel.textContent = `${filledCount}/${qCount}`;
+      }
+      const studentCntEl = document.getElementById('header-student-count');
+      if (studentCntEl) {
+        studentCntEl.textContent = String(appState.students.length);
+      }
     }
 
     function renderAnswerKeyGrid() {
       const grid = document.getElementById('answer-key-grid');
+      if (!grid) return;
+      ensureAnswerKeysLength(false);
+
       const qCount = appState.sheet.questionCount;
       const opts = OPTION_LETTERS.slice(0, appState.sheet.optionCount);
-
       grid.innerHTML = '';
+
       for (let i = 0; i < qCount; i++) {
         const currentKey = appState.answerKeys[i] || '';
-        const row = document.createElement('div');
-        row.className = 'pixel-inset px-3 py-2 flex items-center justify-between gap-2';
+        const card = document.createElement('div');
+        card.className = 'pixel-inset px-3 py-2 flex items-center justify-between gap-2';
 
         const numLabel = document.createElement('span');
-        numLabel.className = 'font-pixel text-[10px] w-7 text-navy-900';
+        numLabel.className = 'font-pixel text-[10px] text-navy-900 w-7 shrink-0';
         numLabel.textContent = `${String(i + 1).padStart(2, '0')}.`;
-        row.appendChild(numLabel);
+        card.appendChild(numLabel);
 
-        const btnGroup = document.createElement('div');
-        btnGroup.className = 'flex items-center gap-1.5';
+        const btnWrap = document.createElement('div');
+        btnWrap.className = 'flex items-center gap-1.5 flex-wrap justify-end';
         opts.forEach(letter => {
           const btn = document.createElement('button');
           btn.type = 'button';
@@ -1357,448 +1429,412 @@
           btn.textContent = letter;
           btn.onclick = () => {
             appState.answerKeys[i] = appState.answerKeys[i] === letter ? '' : letter;
+            regradeAllStudents();
             saveState();
             renderAnswerKeyGrid();
+            updateHeaderStatus();
           };
-          btnGroup.appendChild(btn);
+          btnWrap.appendChild(btn);
         });
-        row.appendChild(btnGroup);
-        grid.appendChild(row);
+        card.appendChild(btnWrap);
+        grid.appendChild(card);
       }
 
-      const filled = appState.answerKeys.filter(k => k !== '').length;
-      document.getElementById('key-filled-label').textContent = `${filled}/${qCount}`;
+      updateHeaderStatus();
     }
 
     function autoFillRandomKeys() {
+      const qCount = appState.sheet.questionCount;
       const opts = OPTION_LETTERS.slice(0, appState.sheet.optionCount);
-      for (let i = 0; i < appState.sheet.questionCount; i++) {
-        appState.answerKeys[i] = opts[Math.floor(Math.random() * opts.length)];
-      }
+      appState.answerKeys = Array.from({ length: qCount }, () => opts[Math.floor(Math.random() * opts.length)]);
+      regradeAllStudents();
       saveState();
       renderAnswerKeyGrid();
-      showToast('Kunci jawaban acak berhasil diisi!', 'success');
+      showToast('Kunci jawaban berhasil diisi secara acak.', 'success');
     }
 
     function confirmClearKeys() {
-      openConfirmModal(
+      openConfirm(
         'RESET KUNCI JAWABAN',
         'Semua kunci jawaban akan dikosongkan. Lanjutkan?',
         () => {
           appState.answerKeys = Array(appState.sheet.questionCount).fill('');
+          regradeAllStudents();
           saveState();
           renderAnswerKeyGrid();
-          showToast('Kunci jawaban dikosongkan.', 'info');
+          showToast('Kunci jawaban telah direset.', 'info');
         }
       );
     }
 
     /* ========================================================================
-       4. OMR ANSWER SHEET LAYOUT ENGINE (A4 HIGH-RES CANVAS + NORMALIZED COORDS)
+       4. OMR SHEET GEOMETRY, PREVIEW & PNG/PDF EXPORT
        ======================================================================== */
-    const SHEET_W = 1240; // A4 @ 150 DPI
+    const SHEET_W = 1240;
     const SHEET_H = 1754;
-    const FID_MARGIN = 60;
-    const FID_SIZE = 48;
-    // Fiducial marker centers define the normalized [0..1] coordinate frame
-    const FID_X0 = FID_MARGIN + FID_SIZE / 2; // 84
-    const FID_Y0 = FID_MARGIN + FID_SIZE / 2; // 84
-    const FID_W = SHEET_W - 2 * FID_X0;       // 1072
-    const FID_H = SHEET_H - 2 * FID_Y0;       // 1586
 
     /**
-     * Computes exact pixel & normalized (u,v) positions of every NIS bubble and
-     * Question bubble on the A4 OMR sheet so rendering and scanning match 100%.
+     * Single source of truth for A4 OMR sheet coordinates (1240 x 1754).
+     * Shared by both the LJK generator and the OMR scanner.
      */
     function computeSheetLayout() {
-      const { nisDigits, questionCount, optionCount, columns } = appState.sheet;
-      const nisBubbles = []; // [digitCol][0..9]
-      const qBubbles = [];   // [qIndex][optIndex]
+      const fidSize = 48;
+      const fidMargin = 60;
+      const fidHalf = fidSize / 2;
 
-      // --- NIS BUBBLE GRID AREA (Right side of top identity box) ---
-      const nisAreaX = 630;
-      const nisAreaY = 390;
-      const nisAreaW = 490;
-      const nisColW = Math.min(44, nisAreaW / nisDigits);
-      const nisStartX = nisAreaX + (nisAreaW - nisColW * nisDigits) / 2 + nisColW / 2;
-      const nisRowH = 31;
-      const nisRadius = Math.min(11, nisColW * 0.34);
+      const fiducials = {
+        tl: { x: fidMargin + fidHalf, y: fidMargin + fidHalf },                     // (84, 84)
+        tr: { x: SHEET_W - fidMargin - fidHalf, y: fidMargin + fidHalf },           // (1156, 84)
+        bl: { x: fidMargin + fidHalf, y: SHEET_H - fidMargin - fidHalf },           // (84, 1670)
+        br: { x: SHEET_W - fidMargin - fidHalf, y: SHEET_H - fidMargin - fidHalf }  // (1156, 1670)
+      };
 
+      // NIS Grid area (right side below KOP): x 630..1110, y 295..735
+      const nisDigits = Number(appState.sheet.nisDigits) || 6;
+      const nisBox = { x: 630, y: 295, w: 480, h: 440 };
+      const nisHeaderH = 66;
+      const nisGridTop = nisBox.y + nisHeaderH + 14;
+      const nisRowH = (nisBox.h - nisHeaderH - 24) / 10;
+      const nisColW = Math.min(44, (nisBox.w - 36) / nisDigits);
+      const nisStartX = nisBox.x + (nisBox.w - nisColW * nisDigits) / 2 + nisColW / 2;
+      const nisRadius = Math.min(13, nisColW * 0.34, nisRowH * 0.36);
+
+      const nisBubbles = []; // nisBubbles[colIdx][digit 0..9] = { x, y, r }
       for (let c = 0; c < nisDigits; c++) {
         const colArr = [];
-        const cx = nisStartX + c * nisColW;
         for (let d = 0; d <= 9; d++) {
-          const cy = nisAreaY + 42 + d * nisRowH;
           colArr.push({
-            digit: d,
-            x: cx,
-            y: cy,
-            r: nisRadius,
-            u: (cx - FID_X0) / FID_W,
-            v: (cy - FID_Y0) / FID_H,
-            ru: nisRadius / FID_W
+            x: nisStartX + c * nisColW,
+            y: nisGridTop + d * nisRowH + nisRowH / 2,
+            r: nisRadius
           });
         }
         nisBubbles.push(colArr);
       }
 
-      // --- MULTIPLE CHOICE BUBBLE GRID AREA ---
-      const qAreaX = 115;
-      const qAreaY = 785;
-      const qAreaW = SHEET_W - 230; // 1010
-      const qAreaH = 825;
-      const rowsPerCol = Math.ceil(questionCount / columns);
-      const colGap = 24;
-      const colW = (qAreaW - colGap * (columns - 1)) / columns;
-      const rowH = Math.min(54, qAreaH / rowsPerCol);
+      // PG Answer Grid area: x 115..1125, y 745..1625
+      const qCount = Number(appState.sheet.questionCount) || 20;
+      const optCount = Number(appState.sheet.optionCount) || 5;
+      const cols = Number(appState.sheet.columns) || 2;
+      const pgBox = { x: 115, y: 745, w: 1010, h: 880 };
+      const pgHeaderH = 44;
+      const rowsPerCol = Math.ceil(qCount / cols);
+      const colGap = 22;
+      const colW = (pgBox.w - colGap * (cols - 1)) / cols;
+      const availH = pgBox.h - pgHeaderH - 24;
+      const rowH = Math.min(54, availH / rowsPerCol);
+      const numLabelW = 46;
+      const optAreaW = colW - numLabelW - 14;
+      const optStepX = optAreaW / optCount;
+      const pgRadius = Math.min(16, optStepX * 0.36, rowH * 0.35);
 
-      // Inside each column: [Number 38px] [Option bubbles evenly spaced]
-      const numColW = columns === 4 ? 32 : 42;
-      const bubbleAreaW = colW - numColW - 14;
-      const optStep = bubbleAreaW / optionCount;
-      const qRadius = Math.min(15, Math.min(optStep * 0.37, rowH * 0.35));
+      const questions = []; // questions[qIdx] = { qNum, col, row, numX, y, bubbles: [{ letter, x, y, r }] }
+      for (let q = 0; q < qCount; q++) {
+        const c = Math.floor(q / rowsPerCol);
+        const r = q % rowsPerCol;
+        const colX = pgBox.x + c * (colW + colGap);
+        const rowY = pgBox.y + pgHeaderH + 16 + r * rowH + rowH / 2;
 
-      for (let i = 0; i < questionCount; i++) {
-        const colIdx = Math.floor(i / rowsPerCol);
-        const rowIdx = i % rowsPerCol;
-        const baseX = qAreaX + colIdx * (colW + colGap);
-        const cy = qAreaY + 26 + rowIdx * rowH;
-
-        const optsArr = [];
-        for (let o = 0; o < optionCount; o++) {
-          const cx = baseX + numColW + optStep * (o + 0.5);
-          optsArr.push({
+        const bubbles = [];
+        for (let o = 0; o < optCount; o++) {
+          bubbles.push({
             letter: OPTION_LETTERS[o],
-            x: cx,
-            y: cy,
-            r: qRadius,
-            u: (cx - FID_X0) / FID_W,
-            v: (cy - FID_Y0) / FID_H,
-            ru: qRadius / FID_W
+            x: colX + numLabelW + o * optStepX + optStepX / 2,
+            y: rowY,
+            r: pgRadius
           });
         }
-        qBubbles.push({
-          qNum: i + 1,
-          colIdx,
-          rowIdx,
-          baseX,
-          cy,
-          options: optsArr
+
+        questions.push({
+          qNum: q + 1,
+          col: c,
+          row: r,
+          colX,
+          colW,
+          numX: colX + 24,
+          y: rowY,
+          bubbles
         });
       }
 
       return {
+        W: SHEET_W,
+        H: SHEET_H,
+        fidSize,
+        fidMargin,
+        fiducials,
+        nisBox,
+        nisDigits,
         nisBubbles,
-        qBubbles,
-        nisStartX,
-        nisColW,
-        nisAreaX,
-        nisAreaY,
-        nisAreaW,
-        qAreaX,
-        qAreaY,
-        qAreaW,
+        pgBox,
+        pgHeaderH,
+        cols,
         colW,
         colGap,
         rowsPerCol,
-        rowH
+        questions
       };
     }
 
     /**
-     * Draws the printable A4 OMR Answer Sheet onto any canvas.
-     * Optional `filledData` allows rendering a simulated filled sheet for demo scanning!
+     * Draw complete A4 OMR Sheet onto a 1240x1754 canvas context.
+     * Optionally accepts filledData = { nis: '123456', answers: ['A','B',...], name: '...' } for simulation.
      */
-    function drawOMRSheet(canvas, filledData = null) {
-      canvas.width = SHEET_W;
-      canvas.height = SHEET_H;
-      const ctx = canvas.getContext('2d');
-      const layout = computeSheetLayout();
+    function drawOMRSheet(ctx, filledData = null) {
+      const L = computeSheetLayout();
 
       // White paper background
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, SHEET_W, SHEET_H);
+      ctx.fillRect(0, 0, L.W, L.H);
 
-      // 1. Draw 4 Corner Fiducial Markers (Solid Black Squares)
+      // 4 Solid Black Corner Fiducial Markers
       ctx.fillStyle = '#000000';
-      const corners = [
-        [FID_MARGIN, FID_MARGIN],
-        [SHEET_W - FID_MARGIN - FID_SIZE, FID_MARGIN],
-        [FID_MARGIN, SHEET_H - FID_MARGIN - FID_SIZE],
-        [SHEET_W - FID_MARGIN - FID_SIZE, SHEET_H - FID_MARGIN - FID_SIZE]
-      ];
-      corners.forEach(([x, y]) => {
-        ctx.fillRect(x, y, FID_SIZE, FID_SIZE);
+      const half = L.fidSize / 2;
+      Object.values(L.fiducials).forEach(pt => {
+        ctx.fillRect(pt.x - half, pt.y - half, L.fidSize, L.fidSize);
       });
 
-      // Outer decorative frame inside fiducials
+      // KOP Header Box (x: 115..1125, y: 115..270)
       ctx.strokeStyle = '#101D35';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(115, 115, SHEET_W - 230, SHEET_H - 230);
+      ctx.lineWidth = 4;
+      ctx.strokeRect(115, 115, 1010, 155);
 
-      // 2. KOP HEADER SECTION
       ctx.fillStyle = '#101D35';
-      ctx.fillRect(115, 115, SHEET_W - 230, 155);
-
-      ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.font = 'bold 34px "Space Mono", monospace';
-      ctx.fillText((appState.kop.school || 'NAMA SEKOLAH').toUpperCase(), SHEET_W / 2, 168);
+      ctx.fillText((appState.kop.school || 'NAMA SEKOLAH').toUpperCase(), L.W / 2, 155);
 
-      ctx.fillStyle = '#93D5FA';
       ctx.font = 'bold 24px "Space Mono", monospace';
-      ctx.fillText((appState.kop.title || 'LEMBAR JAWABAN UJIAN').toUpperCase(), SHEET_W / 2, 208);
+      ctx.fillText((appState.kop.title || 'UJIAN PILIHAN GANDA').toUpperCase(), L.W / 2, 198);
 
-      ctx.fillStyle = '#FAF4E6';
-      ctx.font = '19px "Space Mono", monospace';
+      ctx.font = '18px "Space Mono", monospace';
       ctx.fillText(
-        `MAPEL: ${appState.kop.subject || '-'}   |   KELAS: ${appState.kop.className || '-'}   |   SOAL: ${appState.sheet.questionCount} PG`,
-        SHEET_W / 2,
-        248
+        `MAPEL: ${appState.kop.subject}   |   KELAS: ${appState.kop.className}   |   LEMBAR JAWABAN OMR`,
+        L.W / 2,
+        240
       );
 
-      // 3. STUDENT IDENTITY (Left Box) & NIS BUBBLE GRID (Right Box)
-      // Left Identity Box
+      // Left Box: Student Identity & Instructions (x: 115..605, y: 295..735)
       ctx.strokeStyle = '#101D35';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(130, 295, 480, 440);
+      ctx.lineWidth = 3;
+      ctx.strokeRect(115, 295, 490, 440);
 
-      ctx.fillStyle = '#1B2E4E';
-      ctx.fillRect(130, 295, 480, 42);
+      ctx.fillStyle = '#101D35';
+      ctx.fillRect(115, 295, 490, 44);
       ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 18px "Space Mono", monospace';
       ctx.textAlign = 'left';
-      ctx.font = 'bold 18px "Space Mono", monospace';
-      ctx.fillText('IDENTITAS PESERTA', 148, 323);
+      ctx.fillText('IDENTITAS PESERTA UJIAN', 135, 318);
 
-      // Name field
       ctx.fillStyle = '#101D35';
-      ctx.font = 'bold 16px "Space Mono", monospace';
-      ctx.fillText('NAMA LENGKAP :', 148, 375);
+      ctx.font = 'bold 17px "Space Mono", monospace';
+      const fields = [
+        { label: 'NAMA LENGKAP :', val: filledData?.name || '' },
+        { label: 'KELAS        :', val: appState.kop.className || '' },
+        { label: 'MATA PEL.    :', val: appState.kop.subject || '' },
+        { label: 'TANGGAL      :', val: '' },
+        { label: 'TANDA TANGAN :', val: '' }
+      ];
+      fields.forEach((f, idx) => {
+        const fy = 376 + idx * 54;
+        ctx.fillText(f.label, 135, fy);
+        ctx.beginPath();
+        ctx.moveTo(290, fy + 8);
+        ctx.lineTo(585, fy + 8);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#101D35';
+        ctx.stroke();
+        if (f.val) {
+          ctx.font = '17px "Space Mono", monospace';
+          ctx.fillText(f.val, 296, fy - 2);
+          ctx.font = 'bold 17px "Space Mono", monospace';
+        }
+      });
+
+      // Filling instructions at bottom of left box
+      ctx.fillStyle = '#EFE5CE';
+      ctx.fillRect(130, 642, 460, 78);
       ctx.strokeStyle = '#101D35';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(148, 388, 444, 48);
-      if (filledData && filledData.name) {
-        ctx.font = 'bold 22px "Space Mono", monospace';
-        ctx.fillText(filledData.name.toUpperCase(), 162, 420);
-      }
-
-      // Class & Date fields
-      ctx.font = 'bold 16px "Space Mono", monospace';
-      ctx.fillText('KELAS / RUANG:', 148, 472);
-      ctx.strokeRect(148, 485, 210, 42);
-      ctx.font = '18px "Space Mono", monospace';
-      ctx.fillText(appState.kop.className || '', 160, 513);
-
-      ctx.font = 'bold 16px "Space Mono", monospace';
-      ctx.fillText('TANGGAL UJIAN:', 378, 472);
-      ctx.strokeRect(378, 485, 214, 42);
-
-      // Filling Instructions Box
-      ctx.fillStyle = '#FAF4E6';
-      ctx.fillRect(148, 550, 444, 165);
-      ctx.strokeStyle = '#101D35';
-      ctx.strokeRect(148, 550, 444, 165);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(130, 642, 460, 78);
       ctx.fillStyle = '#101D35';
-      ctx.font = 'bold 15px "Space Mono", monospace';
-      ctx.fillText('PETUNJUK PENGISIAN:', 162, 578);
-      ctx.font = '14px "Space Mono", monospace';
-      ctx.fillText('1. Hitamkan bulatan secara penuh.', 162, 606);
-      ctx.fillText('2. Jangan melipat/mengotori sudut hitam.', 162, 630);
-      ctx.fillText('3. Isi NIS pada kotak & bulatan di kanan.', 162, 654);
+      ctx.font = 'bold 14px "Space Mono", monospace';
+      ctx.fillText('PETUNJUK PENGISIAN:', 142, 664);
+      ctx.font = '13px "Space Mono", monospace';
+      ctx.fillText('• Hitamkan bulatan penuh dengan pensil 2B/pulpen.', 142, 686);
+      ctx.fillText('• Jangan melipat atau mengotori 4 kotak sudut.', 142, 706);
 
-      // Example bubble illustration
-      ctx.fillText('BENAR:', 162, 692);
-      ctx.beginPath();
-      ctx.arc(235, 687, 11, 0, Math.PI * 2);
-      ctx.fillStyle = '#000000';
-      ctx.fill();
-      ctx.fillStyle = '#101D35';
-      ctx.fillText('SALAH:', 285, 692);
-      ctx.beginPath();
-      ctx.arc(358, 687, 11, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(350, 679); ctx.lineTo(366, 695);
-      ctx.moveTo(366, 679); ctx.lineTo(350, 695);
-      ctx.stroke();
-
-      // Right NIS Box
+      // Right Box: NIS Bubble Grid
       ctx.strokeStyle = '#101D35';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(630, 295, 480, 440);
+      ctx.lineWidth = 3;
+      ctx.strokeRect(L.nisBox.x, L.nisBox.y, L.nisBox.w, L.nisBox.h);
 
-      ctx.fillStyle = '#1B2E4E';
-      ctx.fillRect(630, 295, 480, 42);
+      ctx.fillStyle = '#101D35';
+      ctx.fillRect(L.nisBox.x, L.nisBox.y, L.nisBox.w, 44);
       ctx.fillStyle = '#FFFFFF';
-      ctx.textAlign = 'center';
       ctx.font = 'bold 18px "Space Mono", monospace';
-      ctx.fillText(`NOMOR INDUK SISWA (${appState.sheet.nisDigits} DIGIT)`, 870, 323);
+      ctx.textAlign = 'center';
+      ctx.fillText(`NOMOR INDUK SISWA (${L.nisDigits} DIGIT)`, L.nisBox.x + L.nisBox.w / 2, L.nisBox.y + 23);
 
-      // NIS Digit write-in boxes
-      for (let c = 0; c < appState.sheet.nisDigits; c++) {
-        const cx = layout.nisBubbles[c][0].x;
-        const boxW = Math.min(34, layout.nisColW - 4);
+      // Digit writing boxes at top of NIS grid
+      const nisStr = filledData?.nis ? String(filledData.nis).padStart(L.nisDigits, '0') : '';
+      for (let c = 0; c < L.nisDigits; c++) {
+        const bx = L.nisBubbles[c][0].x;
         ctx.strokeStyle = '#101D35';
         ctx.lineWidth = 2;
-        ctx.strokeRect(cx - boxW / 2, 352, boxW, 38);
-
-        if (filledData && filledData.nis && filledData.nis[c]) {
-          ctx.fillStyle = '#000000';
-          ctx.font = 'bold 22px "Space Mono", monospace';
-          ctx.fillText(filledData.nis[c], cx, 379);
+        ctx.strokeRect(bx - 14, L.nisBox.y + 49, 28, 26);
+        if (nisStr[c]) {
+          ctx.fillStyle = '#101D35';
+          ctx.font = 'bold 16px "Space Mono", monospace';
+          ctx.fillText(nisStr[c], bx, L.nisBox.y + 62);
         }
-      }
 
-      // NIS Bubbles (0 - 9)
-      for (let c = 0; c < appState.sheet.nisDigits; c++) {
-        const filledDigit = filledData && filledData.nis ? Number(filledData.nis[c]) : -1;
         for (let d = 0; d <= 9; d++) {
-          const b = layout.nisBubbles[c][d];
+          const b = L.nisBubbles[c][d];
+          const isFilled = nisStr && Number(nisStr[c]) === d;
+
           ctx.beginPath();
           ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-          if (filledDigit === d) {
+          if (isFilled) {
             ctx.fillStyle = '#111111';
             ctx.fill();
           } else {
             ctx.fillStyle = '#FFFFFF';
             ctx.fill();
+            ctx.lineWidth = 2;
             ctx.strokeStyle = '#101D35';
-            ctx.lineWidth = 1.8;
             ctx.stroke();
-            ctx.fillStyle = '#475569';
-            ctx.font = 'bold 12px "Space Mono", monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(String(d), b.x, b.y + 0.5);
+            ctx.fillStyle = '#101D35';
+            ctx.font = 'bold 13px "Space Mono", monospace';
+            ctx.fillText(String(d), b.x, b.y + 1);
           }
         }
       }
-      ctx.textBaseline = 'alphabetic';
 
-      // 4. MULTIPLE CHOICE ANSWER SECTION HEADER
+      // PG Answer Section Header & Columns
       ctx.fillStyle = '#101D35';
-      ctx.fillRect(115, 745, SHEET_W - 230, 36);
+      ctx.fillRect(L.pgBox.x, L.pgBox.y, L.pgBox.w, L.pgHeaderH);
       ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 19px "Space Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.font = 'bold 18px "Space Mono", monospace';
-      ctx.fillText('LEMBAR JAWABAN PILIHAN GANDA', SHEET_W / 2, 769);
+      ctx.fillText(
+        `JAWABAN PILIHAN GANDA (${appState.sheet.questionCount} SOAL • OPSI A - ${OPTION_LETTERS[appState.sheet.optionCount - 1]})`,
+        L.pgBox.x + L.pgBox.w / 2,
+        L.pgBox.y + L.pgHeaderH / 2
+      );
 
-      // Draw Column Dividers
-      ctx.strokeStyle = '#CBD5E1';
-      ctx.lineWidth = 2;
-      for (let c = 1; c < appState.sheet.columns; c++) {
-        const divX = layout.qAreaX + c * (layout.colW + layout.colGap) - layout.colGap / 2;
-        ctx.beginPath();
-        ctx.moveTo(divX, 785);
-        ctx.lineTo(divX, SHEET_H - 135);
-        ctx.stroke();
+      // Draw column frames
+      for (let c = 0; c < L.cols; c++) {
+        const cx = L.pgBox.x + c * (L.colW + L.colGap);
+        ctx.strokeStyle = '#101D35';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(cx, L.pgBox.y + L.pgHeaderH, L.colW, L.pgBox.h - L.pgHeaderH);
       }
 
-      // Draw Question Numbers & Option Bubbles
-      layout.qBubbles.forEach((qObj, idx) => {
-        // Subtle zebra row tint
-        if (qObj.rowIdx % 2 === 1) {
-          ctx.fillStyle = '#F8FAFC';
-          ctx.fillRect(qObj.baseX + 2, qObj.cy - layout.rowH / 2 + 2, layout.colW - 4, layout.rowH - 4);
-        }
-
-        // Question number
+      // Draw question numbers and option bubbles
+      L.questions.forEach((q, idx) => {
         ctx.fillStyle = '#101D35';
-        ctx.font = `bold ${appState.sheet.columns === 4 ? 15 : 18}px "Space Mono", monospace`;
-        ctx.textAlign = 'right';
+        ctx.font = 'bold 17px "Space Mono", monospace';
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(`${String(qObj.qNum).padStart(2, '0')}.`, qObj.baseX + (appState.sheet.columns === 4 ? 30 : 38), qObj.cy);
+        ctx.fillText(String(q.qNum).padStart(2, '0'), q.numX, q.y);
 
-        const filledAns = filledData && filledData.answers ? filledData.answers[idx] : '';
-
-        qObj.options.forEach(opt => {
+        const filledAns = filledData?.answers ? filledData.answers[idx] : '';
+        q.bubbles.forEach(b => {
+          const isFilled = filledAns && filledAns === b.letter;
           ctx.beginPath();
-          ctx.arc(opt.x, opt.y, opt.r, 0, Math.PI * 2);
-          if (filledAns === opt.letter) {
+          ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+          if (isFilled) {
             ctx.fillStyle = '#111111';
             ctx.fill();
           } else {
             ctx.fillStyle = '#FFFFFF';
             ctx.fill();
+            ctx.lineWidth = 2.2;
             ctx.strokeStyle = '#101D35';
-            ctx.lineWidth = 2;
             ctx.stroke();
-            ctx.fillStyle = '#334155';
-            ctx.font = `bold ${Math.max(11, Math.floor(opt.r * 0.95))}px "Space Mono", monospace`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(opt.letter, opt.x, opt.y + 0.5);
+            ctx.fillStyle = '#101D35';
+            ctx.font = `bold ${Math.max(12, Math.floor(b.r * 1.05))}px "Space Mono", monospace`;
+            ctx.fillText(b.letter, b.x, b.y + 1);
           }
         });
       });
 
-      // Footer Metadata
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillStyle = '#64748B';
-      ctx.textAlign = 'center';
+      // Footer note
+      ctx.fillStyle = '#55657D';
       ctx.font = '13px "Space Mono", monospace';
-      ctx.fillText(
-        `PIXELGRADE OMR • ${appState.sheet.questionCount} SOAL (${OPTION_LETTERS[0]}-${OPTION_LETTERS[appState.sheet.optionCount - 1]}) • ${appState.sheet.columns} KOLOM`,
-        SHEET_W / 2,
-        SHEET_H - 122
-      );
+      ctx.textAlign = 'center';
+      ctx.fillText('PIXELGRADE OMR SHEET • PASTIKAN 4 KOTAK HITAM SUDUT TERLIHAT JELAS SAAT DIPINDAI', L.W / 2, L.H - 30);
     }
 
     function renderSheetPreview() {
       const canvas = document.getElementById('sheet-preview-canvas');
-      if (canvas) {
-        drawOMRSheet(canvas);
-      }
+      if (!canvas) return;
+      canvas.width = SHEET_W;
+      canvas.height = SHEET_H;
+      const ctx = canvas.getContext('2d');
+      drawOMRSheet(ctx, null);
     }
 
     function exportSheetPNG() {
-      renderSheetPreview();
-      const canvas = document.getElementById('sheet-preview-canvas');
-      const link = document.createElement('a');
-      const safeSubj = (appState.kop.subject || 'Ujian').replace(/[^a-zA-Z0-9]/g, '_');
-      link.download = `LJK_${safeSubj}_${appState.sheet.questionCount}PG.png`;
-      link.href = canvas.toDataURL('image/png');
-      link.click();
-      showToast('Lembar jawaban PNG berhasil diunduh!', 'success');
+      try {
+        renderSheetPreview();
+        const canvas = document.getElementById('sheet-preview-canvas');
+        const link = document.createElement('a');
+        const safeSubj = (appState.kop.subject || 'LJK').replace(/[^a-zA-Z0-9]/g, '_');
+        link.download = `LJK_OMR_${safeSubj}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+        showToast('Lembar Jawaban PNG berhasil diunduh!', 'success');
+      } catch (err) {
+        console.error(err);
+        showToast('Gagal mengunduh PNG.', 'error');
+      }
     }
 
     function exportSheetPDF() {
       try {
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+          showToast('Library PDF belum termuat. Periksa koneksi internet.', 'error');
+          return;
+        }
         renderSheetPreview();
         const canvas = document.getElementById('sheet-preview-canvas');
         const imgData = canvas.toDataURL('image/png');
         const { jsPDF } = window.jspdf;
-        const pdf = new jsPDF({
-          orientation: 'portrait',
-          unit: 'mm',
-          format: 'a4'
-        });
+        const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
         pdf.addImage(imgData, 'PNG', 0, 0, 210, 297);
-        const safeSubj = (appState.kop.subject || 'Ujian').replace(/[^a-zA-Z0-9]/g, '_');
-        pdf.save(`LJK_${safeSubj}_${appState.sheet.questionCount}PG.pdf`);
-        showToast('Lembar jawaban PDF (A4) berhasil diunduh!', 'success');
+        const safeSubj = (appState.kop.subject || 'LJK').replace(/[^a-zA-Z0-9]/g, '_');
+        pdf.save(`LJK_OMR_${safeSubj}.pdf`);
+        showToast('Lembar Jawaban PDF (A4) berhasil diunduh!', 'success');
       } catch (err) {
         console.error(err);
-        showToast('Gagal mengekspor PDF. Pastikan koneksi stabil.', 'error');
+        showToast('Gagal mengunduh PDF.', 'error');
       }
     }
 
     /* ========================================================================
-       5. OMR COMPUTER VISION ENGINE (IMPROVED SENSITIVE + DRAGGABLE CORNERS)
+       5. OMR SCANNER: CAMERA, AUTO-FIDUCIAL UPLOAD, DRAG CORNERS & GRADING
        ======================================================================== */
-    let scanSourceCanvas = null;
-    let scanGrayBuffer = null;
-    let scanCorners = null;       // { tl, tr, bl, br } in source image pixels
-    let draggingCornerKey = null; // 'tl' | 'tr' | 'bl' | 'br' | null
-    let scanSensitivity = 75;     // 20 (strict) .. 95 (very sensitive)
-    let scanFromCameraGuide = false;
-
     function setScanMode(mode) {
-      document.getElementById('btn-mode-camera').classList.toggle('active', mode === 'camera');
-      document.getElementById('btn-mode-upload').classList.toggle('active', mode === 'upload');
-      document.getElementById('scan-panel-camera').classList.toggle('hidden', mode !== 'camera');
-      document.getElementById('scan-panel-upload').classList.toggle('hidden', mode !== 'upload');
-      if (mode !== 'camera') stopCamera();
+      const camPanel = document.getElementById('scan-panel-camera');
+      const upPanel = document.getElementById('scan-panel-upload');
+      const btnCam = document.getElementById('btn-mode-camera');
+      const btnUp = document.getElementById('btn-mode-upload');
+
+      if (mode === 'camera') {
+        camPanel.classList.remove('hidden');
+        upPanel.classList.add('hidden');
+        btnCam.classList.add('active');
+        btnUp.classList.remove('active');
+      } else {
+        stopCamera();
+        camPanel.classList.add('hidden');
+        upPanel.classList.remove('hidden');
+        btnCam.classList.remove('active');
+        btnUp.classList.add('active');
+      }
     }
 
     async function startCamera() {
@@ -1807,22 +1843,24 @@
           showToast('Browser tidak mendukung akses kamera. Gunakan Unggah Foto.', 'error');
           return;
         }
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 1700 } },
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 1920 } },
           audio: false
         });
+        cameraStream = stream;
         const video = document.getElementById('camera-video');
-        video.srcObject = cameraStream;
+        video.srcObject = stream;
+        await video.play();
+
         video.classList.remove('hidden');
         document.getElementById('camera-placeholder').classList.add('hidden');
         document.getElementById('camera-guides').classList.remove('hidden');
         document.getElementById('btn-start-cam').classList.add('hidden');
         document.getElementById('btn-capture-cam').classList.remove('hidden');
         document.getElementById('btn-stop-cam').classList.remove('hidden');
-        showToast('Kamera aktif. Paskan 4 kotak hitam LJK ke target biru.', 'info');
       } catch (err) {
         console.error(err);
-        showToast('Izin kamera ditolak atau kamera tidak ditemukan.', 'error');
+        showToast('Izin kamera ditolak atau tidak tersedia.', 'error');
       }
     }
 
@@ -1844,12 +1882,10 @@
     }
 
     /**
-     * Captures the EXACT visible area of the A4 camera viewport (matching CSS object-cover),
-     * so what the user aligns to the blue guide matches the processed image 1:1.
+     * Capture frame from live camera, cropping to exact 210:297 A4 viewfinder ratio.
      */
     function captureCameraFrame() {
       const video = document.getElementById('camera-video');
-      const viewport = document.getElementById('camera-viewport');
       if (!video || !video.videoWidth) {
         showToast('Kamera belum siap.', 'warning');
         return;
@@ -1857,497 +1893,300 @@
 
       const vw = video.videoWidth;
       const vh = video.videoHeight;
-      const targetRatio = viewport.clientWidth / Math.max(1, viewport.clientHeight); // ~210/297
+      const targetRatio = 210 / 297;
       const videoRatio = vw / vh;
 
       let sx = 0, sy = 0, sw = vw, sh = vh;
       if (videoRatio > targetRatio) {
-        // Video is wider than viewport -> crop left/right
-        sw = Math.round(vh * targetRatio);
-        sx = Math.round((vw - sw) / 2);
+        sw = vh * targetRatio;
+        sx = (vw - sw) / 2;
       } else {
-        // Video is taller than viewport -> crop top/bottom
-        sh = Math.round(vw / targetRatio);
-        sy = Math.round((vh - sh) / 2);
+        sh = vw / targetRatio;
+        sy = (vh - sh) / 2;
       }
 
-      const tempCanvas = document.createElement('canvas');
-      const outW = Math.min(1240, sw);
+      const outW = 900;
       const outH = Math.round(outW / targetRatio);
-      tempCanvas.width = outW;
-      tempCanvas.height = outH;
-      tempCanvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
 
-      processOMRImage(tempCanvas, '', true);
+      processImageForOMR(canvas, 'camera');
     }
 
+    /**
+     * Handle uploaded LJK photo from file input.
+     */
     function handlePhotoUpload(event) {
-      const file = event.target.files[0];
+      const file = event.target.files && event.target.files[0];
       if (!file) return;
+
       const reader = new FileReader();
-      reader.onload = (e) => {
+      reader.onload = e => {
         const img = new Image();
         img.onload = () => {
-          const tempCanvas = document.createElement('canvas');
-          const maxDim = 1500;
-          let w = img.width;
-          let h = img.height;
+          const maxDim = 1400;
+          let w = img.naturalWidth;
+          let h = img.naturalHeight;
           if (Math.max(w, h) > maxDim) {
             const scale = maxDim / Math.max(w, h);
             w = Math.round(w * scale);
             h = Math.round(h * scale);
           }
-          tempCanvas.width = w;
-          tempCanvas.height = h;
-          tempCanvas.getContext('2d').drawImage(img, 0, 0, w, h);
-          processOMRImage(tempCanvas, '', false);
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+
+          processImageForOMR(canvas, 'upload');
+          event.target.value = '';
         };
+        img.onerror = () => showToast('Gagal membaca file gambar.', 'error');
         img.src = e.target.result;
       };
       reader.readAsDataURL(file);
-      event.target.value = '';
     }
 
     /**
-     * Generates a realistic filled OMR sheet in memory and feeds it through
-     * the actual pixel-scanning OMR engine so users can test end-to-end!
+     * Default corner positions matching A4 fiducial ratios (84/1240, 84/1754).
      */
-    function runSimulatedScan() {
-      const sampleNames = [
-        'Andi Pratama', 'Budi Santoso', 'Citra Lestari', 'Dewi Anggraini',
-        'Eko Saputra', 'Fajar Nugroho', 'Gita Maharani', 'Hendra Wijaya',
-        'Intan Permata', 'Joko Susilo'
-      ];
-      const randomName = sampleNames[Math.floor(Math.random() * sampleNames.length)];
-      let randomNIS = '';
-      for (let i = 0; i < appState.sheet.nisDigits; i++) {
-        randomNIS += String(Math.floor(Math.random() * 10));
-      }
-
-      const opts = OPTION_LETTERS.slice(0, appState.sheet.optionCount);
-      const simAnswers = [];
-      for (let i = 0; i < appState.sheet.questionCount; i++) {
-        const key = appState.answerKeys[i];
-        const r = Math.random();
-        if (key && r < 0.78) {
-          simAnswers.push(key);
-        } else if (r < 0.96) {
-          simAnswers.push(opts[Math.floor(Math.random() * opts.length)]);
-        } else {
-          simAnswers.push('');
-        }
-      }
-
-      const simCanvas = document.createElement('canvas');
-      drawOMRSheet(simCanvas, { name: randomName, nis: randomNIS, answers: simAnswers });
-      processOMRImage(simCanvas, randomName, false);
-      showToast('Simulasi pindai OMR berhasil dijalankan!', 'success');
-    }
-
-    /**
-     * Smart Fiducial Detector: Searches a corner quadrant for a compact dark square
-     * surrounded by lighter paper (ignores dark desk edges or large KOP headers).
-     */
-    function findCornerFiducialSmart(gray, w, h, x0, y0, x1, y1, cornerType) {
-      const estSize = Math.max(10, Math.round(w * (FID_SIZE / SHEET_W)));
-      const half = Math.max(4, Math.floor(estSize * 0.4));
-      const ring = Math.max(8, Math.floor(estSize * 0.85));
-      const step = Math.max(3, Math.floor(estSize / 6));
-
-      let bestScore = -999;
-      let bestPt = null;
-
-      for (let y = y0 + ring; y < y1 - ring; y += step) {
-        for (let x = x0 + ring; x < x1 - ring; x += step) {
-          // Sample 5 points inside the candidate dark square
-          const cVal = (
-            gray[y * w + x] +
-            gray[(y - half) * w + (x - half)] +
-            gray[(y - half) * w + (x + half)] +
-            gray[(y + half) * w + (x - half)] +
-            gray[(y + half) * w + (x + half)]
-          ) / 5;
-
-          if (cVal > 135) continue; // Center must be reasonably dark
-
-          // Sample 4 points on the white paper ring around the square
-          const rVal = (
-            gray[(y - ring) * w + x] +
-            gray[(y + ring) * w + x] +
-            gray[y * w + (x - ring)] +
-            gray[y * w + (x + ring)]
-          ) / 4;
-
-          const contrast = rVal - cVal;
-          if (contrast < 35) continue;
-
-          // Slight preference for points closer to the expected corner
-          let distPenalty = 0;
-          if (cornerType === 'tl') distPenalty = (x - x0 + y - y0) * 0.04;
-          if (cornerType === 'tr') distPenalty = (x1 - x + y - y0) * 0.04;
-          if (cornerType === 'bl') distPenalty = (x - x0 + y1 - y) * 0.04;
-          if (cornerType === 'br') distPenalty = (x1 - x + y1 - y) * 0.04;
-
-          const score = contrast - distPenalty;
-          if (score > bestScore) {
-            bestScore = score;
-            bestPt = { x, y };
-          }
-        }
-      }
-
-      if (!bestPt) return null;
-
-      // Refine centroid locally around bestPt
-      const refineR = Math.round(estSize * 0.65);
-      const localThresh = gray[bestPt.y * w + bestPt.x] + 45;
-      let sx = 0, sy = 0, cnt = 0;
-      for (let y = Math.max(0, bestPt.y - refineR); y <= Math.min(h - 1, bestPt.y + refineR); y++) {
-        for (let x = Math.max(0, bestPt.x - refineR); x <= Math.min(w - 1, bestPt.x + refineR); x++) {
-          if (gray[y * w + x] <= localThresh) {
-            sx += x;
-            sy += y;
-            cnt++;
-          }
-        }
-      }
-      return cnt > 15 ? { x: sx / cnt, y: sy / cnt } : bestPt;
-    }
-
-    /**
-     * Full-resolution local centroid refinement around an approximate fiducial center.
-     */
-    function refineFiducialCenter(gray, w, h, cx, cy, estSize) {
-      const r = Math.max(8, Math.round(estSize * 0.7));
-      const x0 = Math.max(0, Math.round(cx) - r);
-      const x1 = Math.min(w - 1, Math.round(cx) + r);
-      const y0 = Math.max(0, Math.round(cy) - r);
-      const y1 = Math.min(h - 1, Math.round(cy) + r);
-
-      let minG = 255, maxG = 0;
-      for (let y = y0; y <= y1; y++) {
-        const rowOff = y * w;
-        for (let x = x0; x <= x1; x++) {
-          const v = gray[rowOff + x];
-          if (v < minG) minG = v;
-          if (v > maxG) maxG = v;
-        }
-      }
-      if (maxG - minG < 20) return { x: cx, y: cy };
-
-      const thresh = minG + (maxG - minG) * 0.42;
-      let sx = 0, sy = 0, cnt = 0;
-      for (let y = y0; y <= y1; y++) {
-        const rowOff = y * w;
-        for (let x = x0; x <= x1; x++) {
-          if (gray[rowOff + x] <= thresh) {
-            sx += x;
-            sy += y;
-            cnt++;
-          }
-        }
-      }
-      return cnt > 12 ? { x: sx / cnt, y: sy / cnt } : { x: cx, y: cy };
-    }
-
-    /**
-     * Automatic Fiducial Square Detector (Adaptive Integral Threshold + Blob Analysis +
-     * Geometric Quad Matching + 3-Corner Parallelogram Fallback).
-     * Works reliably on uploaded phone photos even with desk margins, tilt, or uneven lighting.
-     */
-    function detectFiducialsAuto(gray, w, h) {
-      const maxDim = 520;
-      const scale = Math.min(1, maxDim / Math.max(w, h));
-      const dw = Math.max(60, Math.round(w * scale));
-      const dh = Math.max(60, Math.round(h * scale));
-
-      // 1. Downscale grayscale buffer
-      const dGray = new Uint8Array(dw * dh);
-      for (let y = 0; y < dh; y++) {
-        const sy = Math.min(h - 1, Math.floor(y / scale));
-        const sRow = sy * w;
-        const dRow = y * dw;
-        for (let x = 0; x < dw; x++) {
-          const sx = Math.min(w - 1, Math.floor(x / scale));
-          dGray[dRow + x] = gray[sRow + sx];
-        }
-      }
-
-      // 2. Build 2D Integral Image for fast local adaptive thresholding
-      const stride = dw + 1;
-      const integ = new Int32Array((dw + 1) * (dh + 1));
-      for (let y = 0; y < dh; y++) {
-        let rowSum = 0;
-        const dRow = y * dw;
-        const iCur = (y + 1) * stride;
-        const iPrev = y * stride;
-        for (let x = 0; x < dw; x++) {
-          rowSum += dGray[dRow + x];
-          integ[iCur + x + 1] = integ[iPrev + x + 1] + rowSum;
-        }
-      }
-
-      const boxMean = (x0, y0, x1, y1) => {
-        const cx0 = Math.max(0, Math.min(dw - 1, x0));
-        const cy0 = Math.max(0, Math.min(dh - 1, y0));
-        const cx1 = Math.max(0, Math.min(dw - 1, x1));
-        const cy1 = Math.max(0, Math.min(dh - 1, y1));
-        if (cx1 < cx0 || cy1 < cy0) return 255;
-        const sum =
-          integ[(cy1 + 1) * stride + (cx1 + 1)] -
-          integ[cy0 * stride + (cx1 + 1)] -
-          integ[(cy1 + 1) * stride + cx0] +
-          integ[cy0 * stride + cx0];
-        return sum / ((cx1 - cx0 + 1) * (cy1 - cy0 + 1));
-      };
-
-      const winR = Math.max(12, Math.round(dw * 0.065));
-      const minSide = Math.max(5, Math.round(dw * 0.013));
-      const maxSide = Math.round(dw * 0.095);
-      const bin = new Uint8Array(dw * dh);
-      const visited = new Uint8Array(dw * dh);
-      const queue = new Int32Array(dw * dh);
-
-      // Extract square-like dark blobs with white paper halo
-      const extractCandidates = (offsetC) => {
-        bin.fill(0);
-        visited.fill(0);
-        for (let y = 0; y < dh; y++) {
-          const dRow = y * dw;
-          for (let x = 0; x < dw; x++) {
-            const v = dGray[dRow + x];
-            if (v < 175 && v < boxMean(x - winR, y - winR, x + winR, y + winR) - offsetC) {
-              bin[dRow + x] = 1;
-            }
-          }
-        }
-
-        const blobs = [];
-        for (let y = 1; y < dh - 1; y++) {
-          for (let x = 1; x < dw - 1; x++) {
-            const startIdx = y * dw + x;
-            if (!bin[startIdx] || visited[startIdx]) continue;
-
-            let qHead = 0, qTail = 0;
-            queue[qTail++] = startIdx;
-            visited[startIdx] = 1;
-
-            let minX = x, maxX = x, minY = y, maxY = y;
-            let sumX = 0, sumY = 0, sumG = 0, area = 0;
-
-            while (qHead < qTail) {
-              const idx = queue[qHead++];
-              const cy = (idx / dw) | 0;
-              const cx = idx - cy * dw;
-              area++;
-              sumX += cx;
-              sumY += cy;
-              sumG += dGray[idx];
-              if (cx < minX) minX = cx;
-              if (cx > maxX) maxX = cx;
-              if (cy < minY) minY = cy;
-              if (cy > maxY) maxY = cy;
-
-              // 4-connected neighbors
-              if (cx > 0 && bin[idx - 1] && !visited[idx - 1]) { visited[idx - 1] = 1; queue[qTail++] = idx - 1; }
-              if (cx < dw - 1 && bin[idx + 1] && !visited[idx + 1]) { visited[idx + 1] = 1; queue[qTail++] = idx + 1; }
-              if (cy > 0 && bin[idx - dw] && !visited[idx - dw]) { visited[idx - dw] = 1; queue[qTail++] = idx - dw; }
-              if (cy < dh - 1 && bin[idx + dw] && !visited[idx + dw]) { visited[idx + dw] = 1; queue[qTail++] = idx + dw; }
-            }
-
-            const bw = maxX - minX + 1;
-            const bh = maxY - minY + 1;
-            if (bw < minSide || bh < minSide || bw > maxSide || bh > maxSide) continue;
-
-            const aspect = bw / bh;
-            if (aspect < 0.58 || aspect > 1.72) continue;
-
-            const fillRatio = area / (bw * bh);
-            if (fillRatio < 0.56) continue;
-
-            // Check surrounding white paper halo contrast
-            const pad = Math.max(3, Math.round(Math.max(bw, bh) * 0.42));
-            const innerMean = sumG / area;
-            const topHalo = boxMean(minX, minY - pad, maxX, minY - 1);
-            const botHalo = boxMean(minX, maxY + 1, maxX, maxY + pad);
-            const leftHalo = boxMean(minX - pad, minY, minX - 1, maxY);
-            const rightHalo = boxMean(maxX + 1, minY, maxX + pad, maxY);
-
-            const halos = [topHalo, botHalo, leftHalo, rightHalo];
-            const brightSides = halos.filter(hv => hv - innerMean >= 22).length;
-            if (brightSides < 3) continue;
-
-            const ringMean = (topHalo + botHalo + leftHalo + rightHalo) / 4;
-            const contrast = ringMean - innerMean;
-            if (contrast < 22) continue;
-
-            const size = (bw + bh) / 2;
-            const squareness = 1 - Math.abs(1 - aspect);
-            blobs.push({
-              x: sumX / area,
-              y: sumY / area,
-              size,
-              fillRatio,
-              contrast,
-              quality: fillRatio * squareness * contrast
-            });
-          }
-        }
-        return blobs.sort((a, b) => b.quality - a.quality);
-      };
-
-      // Try standard contrast threshold first, then more sensitive threshold for dim photos
-      let candidates = extractCandidates(26);
-      if (candidates.length < 4) {
-        candidates = extractCandidates(16);
-      }
-      if (candidates.length < 3) return null;
-
-      const topCands = candidates.slice(0, 22);
-      const expectedAR = FID_W / FID_H; // ~0.6759
-      const expectedSizeRatio = FID_SIZE / FID_W; // ~0.0448
-      const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-
-      // 3. Evaluate 4-blob combinations for best A4 fiducial rectangle
-      let bestQuad = null;
-      let bestScore = -1;
-
-      const n = topCands.length;
-      for (let i = 0; i < n - 3; i++) {
-        for (let j = i + 1; j < n - 2; j++) {
-          for (let k = j + 1; k < n - 1; k++) {
-            for (let l = k + 1; l < n; l++) {
-              const pts = [topCands[i], topCands[j], topCands[k], topCands[l]];
-              pts.sort((a, b) => a.y - b.y);
-              const topTwo = pts.slice(0, 2).sort((a, b) => a.x - b.x);
-              const botTwo = pts.slice(2, 4).sort((a, b) => a.x - b.x);
-              const [tl, tr] = topTwo;
-              const [bl, br] = botTwo;
-
-              const wTop = dist(tl, tr);
-              const wBot = dist(bl, br);
-              const hLeft = dist(tl, bl);
-              const hRight = dist(tr, br);
-              const avgW = (wTop + wBot) / 2;
-              const avgH = (hLeft + hRight) / 2;
-
-              if (avgW < dw * 0.28 || avgH < dh * 0.28) continue;
-
-              const wDiff = Math.abs(wTop - wBot) / Math.max(wTop, wBot);
-              const hDiff = Math.abs(hLeft - hRight) / Math.max(hLeft, hRight);
-              if (wDiff > 0.22 || hDiff > 0.22) continue;
-
-              const d1 = dist(tl, br);
-              const d2 = dist(tr, bl);
-              const dDiff = Math.abs(d1 - d2) / Math.max(d1, d2);
-              if (dDiff > 0.18) continue;
-
-              const ar = avgW / avgH;
-              const arErr = Math.abs(ar - expectedAR) / expectedAR;
-              if (arErr > 0.28) continue;
-
-              // Validate that all 4 squares match the expected fiducial scale relative to sheet width
-              const expBlob = avgW * expectedSizeRatio;
-              const sizes = [tl.size, tr.size, bl.size, br.size];
-              const sizeOk = sizes.every(s => s >= expBlob * 0.42 && s <= expBlob * 2.1);
-              if (!sizeOk) continue;
-
-              const areaNorm = (avgW * avgH) / (dw * dh);
-              const avgQual = (tl.quality + tr.quality + bl.quality + br.quality) / 4;
-              const geomScore = 1 - (arErr * 1.4 + wDiff + hDiff + dDiff);
-              const score = geomScore * 120 + areaNorm * 45 + Math.min(40, avgQual * 0.4);
-
-              if (score > bestScore) {
-                bestScore = score;
-                bestQuad = { tl, tr, bl, br, avgW, count: 4 };
-              }
-            }
-          }
-        }
-      }
-
-      // 4. Fallback: If only 3 corners are visible, reconstruct the 4th corner geometrically
-      if (!bestQuad && n >= 3) {
-        const m = Math.min(n, 16);
-        let bestTriScore = -1;
-        for (let i = 0; i < m - 2; i++) {
-          for (let j = i + 1; j < m - 1; j++) {
-            for (let k = j + 1; k < m; k++) {
-              const tri = [topCands[i], topCands[j], topCands[k]];
-              for (let pivotIdx = 0; pivotIdx < 3; pivotIdx++) {
-                const p = tri[pivotIdx];
-                const a = tri[(pivotIdx + 1) % 3];
-                const b = tri[(pivotIdx + 2) % 3];
-                const v1x = a.x - p.x, v1y = a.y - p.y;
-                const v2x = b.x - p.x, v2y = b.y - p.y;
-                const l1 = Math.hypot(v1x, v1y);
-                const l2 = Math.hypot(v2x, v2y);
-                if (l1 < dw * 0.28 || l2 < dh * 0.28) continue;
-
-                const cosAng = Math.abs((v1x * v2x + v1y * v2y) / (l1 * l2));
-                if (cosAng > 0.24) continue; // Must be close to 90 degrees
-
-                const shortL = Math.min(l1, l2);
-                const longL = Math.max(l1, l2);
-                const arErr = Math.abs((shortL / longL) - expectedAR) / expectedAR;
-                if (arErr > 0.25) continue;
-
-                // Reconstruct 4th point via parallelogram rule
-                const fourth = { x: a.x + b.x - p.x, y: a.y + b.y - p.y, size: p.size, quality: p.quality };
-                if (fourth.x < -dw * 0.05 || fourth.x > dw * 1.05 || fourth.y < -dh * 0.05 || fourth.y > dh * 1.05) continue;
-
-                const pts = [p, a, b, fourth];
-                pts.sort((u, v) => u.y - v.y);
-                const topTwo = pts.slice(0, 2).sort((u, v) => u.x - v.x);
-                const botTwo = pts.slice(2, 4).sort((u, v) => u.x - v.x);
-                const avgW = (dist(topTwo[0], topTwo[1]) + dist(botTwo[0], botTwo[1])) / 2;
-                const avgH = (dist(topTwo[0], botTwo[0]) + dist(topTwo[1], botTwo[1])) / 2;
-                if (avgW / avgH > 0.95) continue; // Ensure portrait orientation
-
-                const expBlob = avgW * expectedSizeRatio;
-                if (![p.size, a.size, b.size].every(s => s >= expBlob * 0.42 && s <= expBlob * 2.1)) continue;
-
-                const score = (1 - arErr - cosAng) * 100 + ((avgW * avgH) / (dw * dh)) * 40;
-                if (score > bestTriScore) {
-                  bestTriScore = score;
-                  bestQuad = { tl: topTwo[0], tr: topTwo[1], bl: botTwo[0], br: botTwo[1], avgW, count: 3 };
-                }
-              }
-            }
-          }
-        }
-      }
-
-      if (!bestQuad) return null;
-
-      // 5. Map back to full resolution & refine each corner center to sub-pixel accuracy
-      const estSizeFull = (bestQuad.avgW / scale) * expectedSizeRatio;
-      return {
-        tl: refineFiducialCenter(gray, w, h, bestQuad.tl.x / scale, bestQuad.tl.y / scale, estSizeFull),
-        tr: refineFiducialCenter(gray, w, h, bestQuad.tr.x / scale, bestQuad.tr.y / scale, estSizeFull),
-        bl: refineFiducialCenter(gray, w, h, bestQuad.bl.x / scale, bestQuad.bl.y / scale, estSizeFull),
-        br: refineFiducialCenter(gray, w, h, bestQuad.br.x / scale, bestQuad.br.y / scale, estSizeFull),
-        count: bestQuad.count
-      };
-    }
-
     function getDefaultFrameCorners(w, h) {
+      const rx = 84 / SHEET_W;
+      const ry = 84 / SHEET_H;
       return {
-        tl: { x: w * (FID_X0 / SHEET_W), y: h * (FID_Y0 / SHEET_H) },
-        tr: { x: w * ((SHEET_W - FID_X0) / SHEET_W), y: h * (FID_Y0 / SHEET_H) },
-        bl: { x: w * (FID_X0 / SHEET_W), y: h * ((SHEET_H - FID_Y0) / SHEET_H) },
-        br: { x: w * ((SHEET_W - FID_X0) / SHEET_W), y: h * ((SHEET_H - FID_Y0) / SHEET_H) }
+        tl: { x: w * rx, y: h * ry },
+        tr: { x: w * (1 - rx), y: h * ry },
+        bl: { x: w * rx, y: h * (1 - ry) },
+        br: { x: w * (1 - rx), y: h * (1 - ry) }
       };
     }
 
     /**
-     * Bilinear mapping from normalized sheet coords (u, v) to image coords (x, y).
+     * Automatic 4-corner black fiducial marker detector using adaptive local thresholding
+     * via integral image + square blob scoring + 3-corner geometric fallback.
      */
-    function mapUV(u, v, tl, tr, bl, br) {
-      const topX = tl.x + (tr.x - tl.x) * u;
-      const topY = tl.y + (tr.y - tl.y) * u;
-      const botX = bl.x + (br.x - bl.x) * u;
-      const botY = bl.y + (br.y - bl.y) * u;
+    function detectFiducialsAuto(canvas) {
+      const w = canvas.width;
+      const h = canvas.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const imgData = ctx.getImageData(0, 0, w, h).data;
+
+      // Downscale for fast connected-component search
+      const scale = Math.min(1, 560 / Math.max(w, h));
+      const sw = Math.max(60, Math.round(w * scale));
+      const sh = Math.max(60, Math.round(h * scale));
+
+      const gray = new Float32Array(sw * sh);
+      const integral = new Float64Array((sw + 1) * (sh + 1));
+
+      for (let y = 0; y < sh; y++) {
+        const sy = Math.min(h - 1, Math.floor(y / scale));
+        let rowSum = 0;
+        for (let x = 0; x < sw; x++) {
+          const sx = Math.min(w - 1, Math.floor(x / scale));
+          const idx = (sy * w + sx) * 4;
+          const g = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+          gray[y * sw + x] = g;
+          rowSum += g;
+          integral[(y + 1) * (sw + 1) + (x + 1)] = integral[y * (sw + 1) + (x + 1)] + rowSum;
+        }
+      }
+
+      const getRectMean = (x0, y0, x1, y1) => {
+        x0 = Math.max(0, Math.min(sw - 1, x0));
+        y0 = Math.max(0, Math.min(sh - 1, y0));
+        x1 = Math.max(x0 + 1, Math.min(sw, x1));
+        y1 = Math.max(y0 + 1, Math.min(sh, y1));
+        const area = (x1 - x0) * (y1 - y0);
+        const sum =
+          integral[y1 * (sw + 1) + x1] -
+          integral[y0 * (sw + 1) + x1] -
+          integral[y1 * (sw + 1) + x0] +
+          integral[y0 * (sw + 1) + x0];
+        return sum / area;
+      };
+
+      // Adaptive binary mask: pixel is dark if significantly darker than local neighborhood
+      const winR = Math.max(10, Math.round(Math.min(sw, sh) * 0.055));
+      const binary = new Uint8Array(sw * sh);
+      for (let y = 0; y < sh; y++) {
+        for (let x = 0; x < sw; x++) {
+          const localMean = getRectMean(x - winR, y - winR, x + winR, y + winR);
+          const g = gray[y * sw + x];
+          if (g < localMean - 26 && g < 155) {
+            binary[y * sw + x] = 1;
+          }
+        }
+      }
+
+      // Connected components to find square black fiducial candidates
+      const visited = new Uint8Array(sw * sh);
+      const minSide = Math.max(5, Math.round(Math.min(sw, sh) * 0.016));
+      const maxSide = Math.round(Math.min(sw, sh) * 0.11);
+      const candidates = [];
+      const queue = new Int32Array(sw * sh);
+
+      for (let y = 2; y < sh - 2; y++) {
+        for (let x = 2; x < sw - 2; x++) {
+          const start = y * sw + x;
+          if (!binary[start] || visited[start]) continue;
+
+          let head = 0, tail = 0;
+          queue[tail++] = start;
+          visited[start] = 1;
+
+          let minX = x, maxX = x, minY = y, maxY = y;
+          let sumX = 0, sumY = 0, count = 0;
+
+          while (head < tail) {
+            const p = queue[head++];
+            const py = Math.floor(p / sw);
+            const px = p - py * sw;
+            count++;
+            sumX += px;
+            sumY += py;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+
+            if (px > 0 && binary[p - 1] && !visited[p - 1]) { visited[p - 1] = 1; queue[tail++] = p - 1; }
+            if (px < sw - 1 && binary[p + 1] && !visited[p + 1]) { visited[p + 1] = 1; queue[tail++] = p + 1; }
+            if (py > 0 && binary[p - sw] && !visited[p - sw]) { visited[p - sw] = 1; queue[tail++] = p - sw; }
+            if (py < sh - 1 && binary[p + sw] && !visited[p + sw]) { visited[p + sw] = 1; queue[tail++] = p + sw; }
+          }
+
+          const bw = maxX - minX + 1;
+          const bh = maxY - minY + 1;
+          if (bw < minSide || bh < minSide || bw > maxSide || bh > maxSide) continue;
+
+          const aspect = bw / bh;
+          if (aspect < 0.65 || aspect > 1.55) continue;
+
+          const fillRatio = count / (bw * bh);
+          if (fillRatio < 0.62) continue;
+
+          // Check bright paper ring surrounding the square
+          const pad = Math.max(3, Math.round(Math.max(bw, bh) * 0.45));
+          const outerMean = getRectMean(minX - pad, minY - pad, maxX + pad + 1, maxY + pad + 1);
+          const innerMean = getRectMean(minX, minY, maxX + 1, maxY + 1);
+          const contrast = outerMean - innerMean;
+          if (contrast < 32) continue;
+
+          candidates.push({
+            cx: (sumX / count) / scale,
+            cy: (sumY / count) / scale,
+            size: ((bw + bh) / 2) / scale,
+            score: fillRatio * contrast
+          });
+        }
+      }
+
+      if (candidates.length < 3) {
+        return { found: false, count: candidates.length, corners: getDefaultFrameCorners(w, h) };
+      }
+
+      // Assign best candidate to each quadrant (TL, TR, BL, BR)
+      const midX = w * 0.5;
+      const midY = h * 0.5;
+      const pickBest = (list, targetX, targetY) => {
+        if (list.length === 0) return null;
+        return list.reduce((best, c) => {
+          const distPenalty = Math.hypot(c.cx - targetX, c.cy - targetY) / Math.hypot(w, h);
+          const val = c.score * (1.25 - distPenalty * 0.8);
+          const bestDist = Math.hypot(best.cx - targetX, best.cy - targetY) / Math.hypot(w, h);
+          const bestVal = best.score * (1.25 - bestDist * 0.8);
+          return val > bestVal ? c : best;
+        });
+      };
+
+      let tl = pickBest(candidates.filter(c => c.cx < midX && c.cy < midY), w * 0.08, h * 0.06);
+      let tr = pickBest(candidates.filter(c => c.cx >= midX && c.cy < midY), w * 0.92, h * 0.06);
+      let bl = pickBest(candidates.filter(c => c.cx < midX && c.cy >= midY), w * 0.08, h * 0.94);
+      let br = pickBest(candidates.filter(c => c.cx >= midX && c.cy >= midY), w * 0.92, h * 0.94);
+
+      const foundCount = [tl, tr, bl, br].filter(Boolean).length;
+      if (foundCount < 3) {
+        return { found: false, count: foundCount, corners: getDefaultFrameCorners(w, h) };
+      }
+
+      // 3-corner geometric fallback (parallelogram rule)
+      if (!tl && tr && bl && br) tl = { cx: tr.cx + bl.cx - br.cx, cy: tr.cy + bl.cy - br.cy };
+      if (!tr && tl && bl && br) tr = { cx: tl.cx + br.cx - bl.cx, cy: tl.cy + br.cy - bl.cy };
+      if (!bl && tl && tr && br) bl = { cx: tl.cx + br.cx - tr.cx, cy: tl.cy + br.cy - tr.cy };
+      if (!br && tl && tr && bl) br = { cx: tr.cx + bl.cx - tl.cx, cy: tr.cy + bl.cy - tl.cy };
+
+      // Sanity check rectangle dimensions
+      const topW = Math.hypot(tr.cx - tl.cx, tr.cy - tl.cy);
+      const botW = Math.hypot(br.cx - bl.cx, br.cy - bl.cy);
+      const leftH = Math.hypot(bl.cx - tl.cx, bl.cy - tl.cy);
+      const rightH = Math.hypot(br.cx - tr.cx, br.cy - tr.cy);
+
+      if (topW < w * 0.25 || botW < w * 0.25 || leftH < h * 0.25 || rightH < h * 0.25) {
+        return { found: false, count: foundCount, corners: getDefaultFrameCorners(w, h) };
+      }
+
+      return {
+        found: true,
+        count: foundCount,
+        corners: {
+          tl: { x: tl.cx, y: tl.cy },
+          tr: { x: tr.cx, y: tr.cy },
+          bl: { x: bl.cx, y: bl.cy },
+          br: { x: br.cx, y: br.cy }
+        }
+      };
+    }
+
+    /**
+     * Entry point after camera capture, photo upload, or simulation.
+     */
+    function processImageForOMR(sourceCanvas, sourceType = 'upload') {
+      scanState.sourceCanvas = sourceCanvas;
+      const autoRes = detectFiducialsAuto(sourceCanvas);
+      scanState.corners = autoRes.corners;
+      scanState.autoDetected = autoRes.found;
+
+      const badge = document.getElementById('scan-confidence-badge');
+      if (badge) {
+        if (autoRes.found) {
+          badge.textContent = autoRes.count === 4 ? '4 KOTAK SUDUT TERKUNCI' : '3+1 SUDUT OTOMATIS';
+          badge.className = 'pixel-badge bg-pixel-green text-cream-50';
+        } else {
+          badge.textContent = 'MODE BINGKAI MANUAL';
+          badge.className = 'pixel-badge bg-pixel-amber text-navy-900';
+        }
+      }
+
+      document.getElementById('scan-result-panel').classList.remove('hidden');
+      readOMRFromCurrentScan(true);
+
+      if (autoRes.found) {
+        showToast('4 sudut LJK terdeteksi otomatis!', 'success');
+      } else if (sourceType === 'upload') {
+        showToast('Sudut belum terkunci penuh. Geser 4 titik biru atau coba Putar 90°.', 'warning');
+      }
+
+      document.getElementById('scan-result-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    /**
+     * Bilinear perspective mapping from sheet coordinate (sx, sy) into source image pixel.
+     */
+    function mapSheetToSource(sx, sy, L, corners) {
+      const fW = L.fiducials.tr.x - L.fiducials.tl.x;
+      const fH = L.fiducials.bl.y - L.fiducials.tl.y;
+      const u = (sx - L.fiducials.tl.x) / fW;
+      const v = (sy - L.fiducials.tl.y) / fH;
+
+      const topX = corners.tl.x + (corners.tr.x - corners.tl.x) * u;
+      const topY = corners.tl.y + (corners.tr.y - corners.tl.y) * u;
+      const botX = corners.bl.x + (corners.br.x - corners.bl.x) * u;
+      const botY = corners.bl.y + (corners.br.y - corners.bl.y) * u;
+
       return {
         x: topX + (botX - topX) * v,
         y: topY + (botY - topY) * v
@@ -2355,516 +2194,411 @@
     }
 
     /**
-     * Robust bubble brightness sampler: checks center + 4 tiny micro-offsets (±22% radius)
-     * so even slightly tilted/curved paper still locks onto the darkened pencil/pen fill!
-     * Returns average grayscale value (0 = black, 255 = white).
+     * Sample average darkness (0..255, higher = darker) inside a bubble with micro-offset tolerance.
      */
-    function sampleBubbleGrayRobust(gray, w, h, cx, cy, r) {
-      const rInt = Math.max(2, Math.round(r * 0.58));
-      const rSq = rInt * rInt;
-      const jitter = Math.max(1, Math.round(r * 0.22));
+    function sampleBubbleDarkness(imgData, w, h, cx, cy, rad) {
+      const r = Math.max(2, Math.round(rad * 0.65));
       const offsets = [
-        [0, 0],
-        [-jitter, 0], [jitter, 0],
-        [0, -jitter], [0, jitter]
+        [0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]
       ];
+      let bestDark = 0;
 
-      let darkestMean = 255;
       for (const [ox, oy] of offsets) {
-        const tx = cx + ox;
-        const ty = cy + oy;
-        let sum = 0, cnt = 0;
-        const ix0 = Math.max(0, Math.round(tx) - rInt);
-        const ix1 = Math.min(w - 1, Math.round(tx) + rInt);
-        const iy0 = Math.max(0, Math.round(ty) - rInt);
-        const iy1 = Math.min(h - 1, Math.round(ty) + rInt);
-
-        for (let y = iy0; y <= iy1; y++) {
-          const dy = y - ty;
-          for (let x = ix0; x <= ix1; x++) {
-            const dx = x - tx;
-            if (dx * dx + dy * dy <= rSq) {
-              sum += gray[y * w + x];
-              cnt++;
-            }
+        const px0 = Math.round(cx + ox);
+        const py0 = Math.round(cy + oy);
+        let sumDark = 0;
+        let cnt = 0;
+        for (let dy = -r; dy <= r; dy++) {
+          const y = py0 + dy;
+          if (y < 0 || y >= h) continue;
+          for (let dx = -r; dx <= r; dx++) {
+            if (dx * dx + dy * dy > r * r) continue;
+            const x = px0 + dx;
+            if (x < 0 || x >= w) continue;
+            const idx = (y * w + x) * 4;
+            const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+            sumDark += (255 - lum);
+            cnt++;
           }
         }
         if (cnt > 0) {
-          const mean = sum / cnt;
-          if (mean < darkestMean) darkestMean = mean;
+          const avgDark = sumDark / cnt;
+          if (avgDark > bestDark) bestDark = avgDark;
         }
       }
-      return darkestMean;
+      return bestDark;
     }
 
     /**
-     * Entry point when an image is captured, uploaded, or simulated.
+     * Read all NIS and PG bubbles from scanState.sourceCanvas using current corners & sensitivity.
      */
-    function processOMRImage(sourceCanvas, suggestedName = '', fromCameraGuide = false) {
-      scanSourceCanvas = sourceCanvas;
-      scanFromCameraGuide = fromCameraGuide;
+    function readOMRFromCurrentScan(resetIdentity = false) {
+      if (!scanState.sourceCanvas || !scanState.corners) return;
 
-      const w = sourceCanvas.width;
-      const h = sourceCanvas.height;
-      const data = sourceCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+      const src = scanState.sourceCanvas;
+      const w = src.width;
+      const h = src.height;
+      const srcCtx = src.getContext('2d', { willReadFrequently: true });
+      const imgData = srcCtx.getImageData(0, 0, w, h).data;
+      const L = computeSheetLayout();
 
-      // Convert to grayscale buffer once
-      scanGrayBuffer = new Uint8Array(w * h);
-      for (let i = 0, j = 0; i < data.length; i += 4, j++) {
-        scanGrayBuffer[j] = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
-      }
+      // Sensitivity 20 (strict) .. 95 (very sensitive) -> relative contrast threshold
+      const sens = Number(scanState.sensitivity) || 75;
+      const minDelta = 46 - ((sens - 20) / 75) * 32; // ~46 down to ~14
+      const minAbsDark = 115 - ((sens - 20) / 75) * 65; // ~115 down to ~50
 
-      // Primary: Automatic full-image fiducial square detector (ideal for uploaded photos & camera)
-      const autoDetected = detectFiducialsAuto(scanGrayBuffer, w, h);
-      let detectedCount = 0;
+      // Estimate scale factor from sheet to source image for bubble radius
+      const scaleX = Math.hypot(scanState.corners.tr.x - scanState.corners.tl.x, scanState.corners.tr.y - scanState.corners.tl.y) /
+        (L.fiducials.tr.x - L.fiducials.tl.x);
 
-      if (autoDetected) {
-        scanCorners = {
-          tl: autoDetected.tl,
-          tr: autoDetected.tr,
-          bl: autoDetected.bl,
-          br: autoDetected.br
-        };
-        detectedCount = autoDetected.count;
-      } else {
-        // Fallback: Quadrant corner search
-        const winRatioX = fromCameraGuide ? 0.22 : 0.30;
-        const winRatioY = fromCameraGuide ? 0.20 : 0.26;
-        const winW = Math.floor(w * winRatioX);
-        const winH = Math.floor(h * winRatioY);
-
-        const tl = findCornerFiducialSmart(scanGrayBuffer, w, h, 0, 0, winW, winH, 'tl');
-        const tr = findCornerFiducialSmart(scanGrayBuffer, w, h, w - winW, 0, w, winH, 'tr');
-        const bl = findCornerFiducialSmart(scanGrayBuffer, w, h, 0, h - winH, winW, h, 'bl');
-        const br = findCornerFiducialSmart(scanGrayBuffer, w, h, w - winW, h - winH, w, h, 'br');
-
-        const defaults = getDefaultFrameCorners(w, h);
-        detectedCount = [tl, tr, bl, br].filter(Boolean).length;
-        scanCorners = {
-          tl: tl || defaults.tl,
-          tr: tr || defaults.tr,
-          bl: bl || defaults.bl,
-          br: br || defaults.br
-        };
-      }
-
-      const badge = document.getElementById('scan-confidence-badge');
-      if (detectedCount === 4) {
-        badge.textContent = '4 KOTAK HITAM OTOMATIS PAS';
-        badge.className = 'pixel-badge bg-pixel-green text-cream-50';
-      } else if (detectedCount === 3 && autoDetected) {
-        badge.textContent = 'OTOMATIS PAS (3+1 SUDUT)';
-        badge.className = 'pixel-badge bg-pixel-green text-cream-50';
-      } else if (detectedCount > 0) {
-        badge.textContent = `${detectedCount}/4 SUDUT • GESER JIKA PERLU`;
-        badge.className = 'pixel-badge bg-pixel-amber text-navy-900';
-      } else {
-        badge.textContent = 'COBA PUTAR 90° / GESER SUDUT';
-        badge.className = 'pixel-badge bg-skybit-300 text-navy-900';
-      }
-
-      currentScan = {
-        nis: '',
-        name: suggestedName || `Siswa ${appState.students.length + 1}`,
-        answers: [],
-        fiducialsFound: detectedCount >= 3
-      };
-
-      document.getElementById('scan-student-name').value = currentScan.name;
-
-      evaluateAndRenderScan(false);
-
-      if (!fromCameraGuide && detectedCount >= 3) {
-        showToast('4 kotak hitam sudut terdeteksi otomatis!', 'success');
-      }
-
-      const panel = document.getElementById('scan-result-panel');
-      panel.classList.remove('hidden');
-      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-
-    /**
-     * Evaluates bubbles using current `scanCorners` and `scanSensitivity`,
-     * and redraws the annotated canvas + draggable corner handles.
-     */
-    function evaluateAndRenderScan(isDragging = false) {
-      if (!scanSourceCanvas || !scanGrayBuffer || !scanCorners || !currentScan) return;
-
-      const w = scanSourceCanvas.width;
-      const h = scanSourceCanvas.height;
-      const { tl, tr, bl, br } = scanCorners;
-      const layout = computeSheetLayout();
-      const mappedW = Math.hypot(tr.x - tl.x, tr.y - tl.y);
-
-      const annCanvas = document.getElementById('scan-annotated-canvas');
-      if (annCanvas.width !== w || annCanvas.height !== h) {
-        annCanvas.width = w;
-        annCanvas.height = h;
-      }
-      const annCtx = annCanvas.getContext('2d');
-      annCtx.drawImage(scanSourceCanvas, 0, 0);
-
-      // Draw translucent quad connecting the 4 corners
-      annCtx.strokeStyle = '#64B5F6';
-      annCtx.lineWidth = Math.max(3, w * 0.0035);
-      annCtx.beginPath();
-      annCtx.moveTo(tl.x, tl.y);
-      annCtx.lineTo(tr.x, tr.y);
-      annCtx.lineTo(br.x, br.y);
-      annCtx.lineTo(bl.x, bl.y);
-      annCtx.closePath();
-      annCtx.stroke();
-
-      // Convert sensitivity slider (20..95) into adaptive darkness drop threshold
-      // At 75 (default sensitive): minAbsDrop = 16, minRelDrop = 0.11
-      // At 95 (ultra sensitive):   minAbsDrop = 9,  minRelDrop = 0.06
-      // At 20 (strict):            minAbsDrop = 45, minRelDrop = 0.28
-      const normSens = (scanSensitivity - 20) / 75; // 0..1
-      const minAbsDrop = 45 - normSens * 36;        // 45 down to 9
-      const minRelDrop = 0.28 - normSens * 0.22;    // 0.28 down to 0.06
-
-      // 1. Read NIS Digits
-      let detectedNIS = '';
-      layout.nisBubbles.forEach(colBubbles => {
-        const samples = colBubbles.map(b => {
-          const pt = mapUV(b.u, b.v, tl, tr, bl, br);
-          const rPx = b.ru * mappedW;
-          return {
-            digit: b.digit,
-            x: pt.x,
-            y: pt.y,
-            r: rPx,
-            grayVal: isDragging ? 255 : sampleBubbleGrayRobust(scanGrayBuffer, w, h, pt.x, pt.y, rPx)
-          };
-        });
-
-        if (isDragging) {
-          // While dragging, draw faint alignment guide dots
-          annCtx.strokeStyle = 'rgba(100, 181, 246, 0.55)';
-          annCtx.lineWidth = 1.5;
-          samples.forEach(s => {
-            annCtx.beginPath();
-            annCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-            annCtx.stroke();
-          });
-          return;
+      // 1. Read NIS digits
+      let detectedNis = '';
+      const nisMarkPoints = [];
+      for (let c = 0; c < L.nisDigits; c++) {
+        const scores = [];
+        for (let d = 0; d <= 9; d++) {
+          const b = L.nisBubbles[c][d];
+          const pt = mapSheetToSource(b.x, b.y, L, scanState.corners);
+          const dark = sampleBubbleDarkness(imgData, w, h, pt.x, pt.y, b.r * scaleX);
+          scores.push({ d, dark, pt, r: b.r * scaleX });
         }
-
-        // Lightest bubbles in the column represent local empty-bubble paper brightness
-        const sortedByDark = [...samples].sort((a, b) => a.grayVal - b.grayVal); // lowest grayVal = darkest
-        const best = sortedByDark[0];
-        // Median of the 5 lightest bubbles as robust local white baseline
-        const whiteRef = sortedByDark[Math.floor(sortedByDark.length * 0.7)].grayVal;
-        const absDrop = whiteRef - best.grayVal;
-        const relDrop = absDrop / Math.max(40, whiteRef);
-
-        if (absDrop >= minAbsDrop && relDrop >= minRelDrop) {
-          detectedNIS += String(best.digit);
-          annCtx.beginPath();
-          annCtx.arc(best.x, best.y, best.r * 1.25, 0, Math.PI * 2);
-          annCtx.strokeStyle = '#3B9AE1';
-          annCtx.lineWidth = Math.max(2.5, w * 0.003);
-          annCtx.stroke();
+        const sorted = [...scores].sort((a, b) => b.dark - a.dark);
+        const medianDark = sorted[Math.floor(sorted.length / 2)].dark;
+        const best = sorted[0];
+        if (best.dark - medianDark >= minDelta * 0.85 && best.dark >= minAbsDark * 0.85) {
+          detectedNis += String(best.d);
+          nisMarkPoints.push(best);
         } else {
-          detectedNIS += '0';
+          detectedNis += '0';
         }
-      });
+      }
 
-      // 2. Read Multiple Choice Answers
+      // 2. Read PG answers
       const detectedAnswers = [];
-      layout.qBubbles.forEach((qObj, idx) => {
-        const samples = qObj.options.map(opt => {
-          const pt = mapUV(opt.u, opt.v, tl, tr, bl, br);
-          const rPx = opt.ru * mappedW;
-          return {
-            letter: opt.letter,
-            x: pt.x,
-            y: pt.y,
-            r: rPx,
-            grayVal: isDragging ? 255 : sampleBubbleGrayRobust(scanGrayBuffer, w, h, pt.x, pt.y, rPx)
-          };
+      const pgOverlays = [];
+      L.questions.forEach((q, qIdx) => {
+        const scores = q.bubbles.map(b => {
+          const pt = mapSheetToSource(b.x, b.y, L, scanState.corners);
+          const dark = sampleBubbleDarkness(imgData, w, h, pt.x, pt.y, b.r * scaleX);
+          return { letter: b.letter, dark, pt, r: b.r * scaleX };
         });
 
-        if (isDragging) {
-          // Fast live guide circles while dragging corners
-          annCtx.strokeStyle = 'rgba(46, 158, 107, 0.65)';
-          annCtx.lineWidth = 1.8;
-          samples.forEach(s => {
-            annCtx.beginPath();
-            annCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-            annCtx.stroke();
-          });
-          return;
+        const sorted = [...scores].sort((a, b) => b.dark - a.dark);
+        const best = sorted[0];
+        const baseline = sorted[sorted.length - 1].dark;
+        const second = sorted.length > 1 ? sorted[1].dark : baseline;
+        const contrastVsBg = best.dark - baseline;
+        const contrastVsSecond = best.dark - second;
+
+        let chosen = '';
+        if (
+          contrastVsBg >= minDelta &&
+          best.dark >= minAbsDark &&
+          (contrastVsSecond >= minDelta * 0.35 || contrastVsBg >= minDelta * 1.45)
+        ) {
+          chosen = best.letter;
         }
 
-        const sortedByDark = [...samples].sort((a, b) => a.grayVal - b.grayVal);
-        const best = sortedByDark[0];
-        const second = sortedByDark[1];
-        // Average of the 2 lightest options in the row = local empty bubble baseline
-        const lightestA = sortedByDark[sortedByDark.length - 1].grayVal;
-        const lightestB = sortedByDark[Math.max(0, sortedByDark.length - 2)].grayVal;
-        const whiteRef = (lightestA + lightestB) / 2;
-
-        const absDrop = whiteRef - best.grayVal;
-        const relDrop = absDrop / Math.max(40, whiteRef);
-        const secondDrop = second ? (whiteRef - second.grayVal) : 0;
-
-        const isFilled = (absDrop >= minAbsDrop) && (relDrop >= minRelDrop);
-        // Only treat as double-marked if second bubble is almost equally dark as the darkest
-        const isDouble = isFilled && second && (secondDrop >= minAbsDrop * 1.15) && ((second.grayVal - best.grayVal) < 10);
-
-        const chosen = (isFilled && !isDouble) ? best.letter : '';
         detectedAnswers.push(chosen);
-
-        const key = appState.answerKeys[idx] || '';
-        if (chosen) {
-          const isCorrect = key && chosen === key;
-          annCtx.beginPath();
-          annCtx.arc(best.x, best.y, best.r * 1.25, 0, Math.PI * 2);
-          annCtx.strokeStyle = isCorrect ? '#2E9E6B' : '#D94E4E';
-          annCtx.lineWidth = Math.max(3, w * 0.0035);
-          annCtx.stroke();
-
-          if (!isCorrect && key) {
-            const keyBubble = samples.find(o => o.letter === key);
-            if (keyBubble) {
-              annCtx.beginPath();
-              annCtx.arc(keyBubble.x, keyBubble.y, keyBubble.r * 1.15, 0, Math.PI * 2);
-              annCtx.strokeStyle = 'rgba(46, 158, 107, 0.8)';
-              annCtx.setLineDash([4, 4]);
-              annCtx.stroke();
-              annCtx.setLineDash([]);
-            }
-          }
-        } else {
-          // Subtle amber outline on darkest candidate to show alignment even when blank
-          annCtx.beginPath();
-          annCtx.arc(best.x, best.y, best.r * 1.05, 0, Math.PI * 2);
-          annCtx.strokeStyle = 'rgba(224, 159, 62, 0.75)';
-          annCtx.lineWidth = Math.max(2, w * 0.0022);
-          annCtx.stroke();
-        }
+        const key = appState.answerKeys[qIdx] || '';
+        pgOverlays.push({ qIdx, chosen, key, scores });
       });
 
-      // 3. Draw 4 Large Draggable Corner Handles
-      const handleR = Math.max(22, w * 0.026);
-      const cornerList = [
-        { key: 'tl', pt: tl, label: '1' },
-        { key: 'tr', pt: tr, label: '2' },
-        { key: 'bl', pt: bl, label: '3' },
-        { key: 'br', pt: br, label: '4' }
-      ];
-      cornerList.forEach(({ key, pt, label }) => {
-        const isActive = draggingCornerKey === key;
-        annCtx.beginPath();
-        annCtx.arc(pt.x, pt.y, handleR, 0, Math.PI * 2);
-        annCtx.fillStyle = isActive ? 'rgba(224, 159, 62, 0.85)' : 'rgba(100, 181, 246, 0.55)';
-        annCtx.fill();
-        annCtx.strokeStyle = '#101D35';
-        annCtx.lineWidth = Math.max(3, w * 0.004);
-        annCtx.stroke();
+      const graded = gradeAnswers(detectedAnswers);
+      const existingName = !resetIdentity && currentScan ? document.getElementById('scan-student-name').value : '';
+      currentScan = {
+        nis: detectedNis,
+        name: existingName,
+        answers: detectedAnswers,
+        ...graded
+      };
 
-        // Crosshair inside handle
-        annCtx.beginPath();
-        annCtx.moveTo(pt.x - handleR * 0.65, pt.y);
-        annCtx.lineTo(pt.x + handleR * 0.65, pt.y);
-        annCtx.moveTo(pt.x, pt.y - handleR * 0.65);
-        annCtx.lineTo(pt.x, pt.y + handleR * 0.65);
-        annCtx.strokeStyle = '#FFFFFF';
-        annCtx.lineWidth = Math.max(2, w * 0.0025);
-        annCtx.stroke();
-      });
-
-      if (!isDragging) {
-        currentScan.nis = detectedNIS;
-        currentScan.answers = detectedAnswers;
-        document.getElementById('scan-student-nis').value = detectedNIS;
-        updateCurrentScanUI();
+      // Update UI inputs & score summary
+      document.getElementById('scan-student-nis').value = currentScan.nis;
+      if (resetIdentity) {
+        document.getElementById('scan-student-name').value = '';
       }
+      renderScanVerificationUI();
+      drawAnnotatedScanCanvas(L, nisMarkPoints, pgOverlays);
     }
 
-    function onSensitivityChange(val) {
-      scanSensitivity = Number(val);
-      let tag = 'NORMAL';
-      if (scanSensitivity >= 85) tag = 'SANGAT SENSITIF';
-      else if (scanSensitivity >= 65) tag = 'SENSITIF';
-      else if (scanSensitivity <= 40) tag = 'KETAT';
-      document.getElementById('scan-sensitivity-val').textContent = `${scanSensitivity}% (${tag})`;
-      evaluateAndRenderScan(false);
-    }
-
-    function autoSnapCorners() {
-      if (!scanSourceCanvas) return;
-      processOMRImage(scanSourceCanvas, document.getElementById('scan-student-name').value.trim(), scanFromCameraGuide);
-    }
-
-    function rotateScanImage90() {
-      if (!scanSourceCanvas) return;
-      const rotated = document.createElement('canvas');
-      rotated.width = scanSourceCanvas.height;
-      rotated.height = scanSourceCanvas.width;
-      const ctx = rotated.getContext('2d');
-      ctx.translate(rotated.width / 2, rotated.height / 2);
-      ctx.rotate(Math.PI / 2);
-      ctx.drawImage(scanSourceCanvas, -scanSourceCanvas.width / 2, -scanSourceCanvas.height / 2);
-      processOMRImage(rotated, document.getElementById('scan-student-name').value.trim(), false);
-      showToast('Foto diputar 90° & dideteksi ulang.', 'info');
-    }
-
-    function resetCornersToFrame() {
-      if (!scanSourceCanvas) return;
-      scanCorners = getDefaultFrameCorners(scanSourceCanvas.width, scanSourceCanvas.height);
-      evaluateAndRenderScan(false);
-      showToast('4 titik sudut dikembalikan ke bingkai standar.', 'info');
-    }
-
-    /**
-     * Pointer/Touch Drag Interaction for the 4 Corner Handles on `#scan-annotated-canvas`.
-     */
-    function initCornerDragHandlers() {
+    function drawAnnotatedScanCanvas(L, nisMarkPoints, pgOverlays) {
       const canvas = document.getElementById('scan-annotated-canvas');
-      if (!canvas) return;
+      if (!canvas || !scanState.sourceCanvas) return;
+      const src = scanState.sourceCanvas;
+      canvas.width = src.width;
+      canvas.height = src.height;
+      const ctx = canvas.getContext('2d');
 
-      const getCanvasPoint = (evt) => {
-        const rect = canvas.getBoundingClientRect();
-        const scaleX = canvas.width / Math.max(1, rect.width);
-        const scaleY = canvas.height / Math.max(1, rect.height);
-        return {
-          x: (evt.clientX - rect.left) * scaleX,
-          y: (evt.clientY - rect.top) * scaleY
-        };
-      };
+      ctx.drawImage(src, 0, 0);
 
-      canvas.addEventListener('pointerdown', (evt) => {
-        if (!scanCorners) return;
-        const pt = getCanvasPoint(evt);
-        const hitRadius = Math.max(48, canvas.width * 0.075);
-        let closestKey = null;
-        let minDist = hitRadius;
+      // Draw fiducial boundary polygon
+      const c = scanState.corners;
+      ctx.strokeStyle = '#64B5F6';
+      ctx.lineWidth = Math.max(2, src.width * 0.003);
+      ctx.setLineDash([10, 6]);
+      ctx.beginPath();
+      ctx.moveTo(c.tl.x, c.tl.y);
+      ctx.lineTo(c.tr.x, c.tr.y);
+      ctx.lineTo(c.br.x, c.br.y);
+      ctx.lineTo(c.bl.x, c.bl.y);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-        for (const key of ['tl', 'tr', 'bl', 'br']) {
-          const d = Math.hypot(pt.x - scanCorners[key].x, pt.y - scanCorners[key].y);
-          if (d < minDist) {
-            minDist = d;
-            closestKey = key;
+      // Draw detected NIS bubbles
+      nisMarkPoints.forEach(m => {
+        ctx.beginPath();
+        ctx.arc(m.pt.x, m.pt.y, Math.max(5, m.r), 0, Math.PI * 2);
+        ctx.strokeStyle = '#3B9AE1';
+        ctx.lineWidth = Math.max(2, src.width * 0.003);
+        ctx.stroke();
+      });
+
+      // Draw PG bubble overlays
+      pgOverlays.forEach(item => {
+        item.scores.forEach(s => {
+          const isChosen = s.letter === item.chosen;
+          const isKey = s.letter === item.key;
+
+          if (isChosen) {
+            ctx.beginPath();
+            ctx.arc(s.pt.x, s.pt.y, Math.max(6, s.r * 1.05), 0, Math.PI * 2);
+            ctx.strokeStyle = isKey ? '#2E9E6B' : '#D94E4E';
+            ctx.lineWidth = Math.max(3, src.width * 0.004);
+            ctx.stroke();
+          } else if (!item.chosen && isKey) {
+            ctx.beginPath();
+            ctx.arc(s.pt.x, s.pt.y, Math.max(5, s.r * 0.9), 0, Math.PI * 2);
+            ctx.strokeStyle = '#E09F3E';
+            ctx.lineWidth = Math.max(2, src.width * 0.003);
+            ctx.stroke();
           }
-        }
-
-        if (closestKey) {
-          draggingCornerKey = closestKey;
-          canvas.setPointerCapture(evt.pointerId);
-          evt.preventDefault();
-          evaluateAndRenderScan(true);
-        }
+        });
       });
 
-      canvas.addEventListener('pointermove', (evt) => {
-        if (!draggingCornerKey || !scanCorners) return;
-        const pt = getCanvasPoint(evt);
-        scanCorners[draggingCornerKey] = {
-          x: Math.max(0, Math.min(canvas.width, pt.x)),
-          y: Math.max(0, Math.min(canvas.height, pt.y))
-        };
-        evt.preventDefault();
-        evaluateAndRenderScan(true);
+      // Draw 4 draggable corner handles
+      const handleR = Math.max(14, src.width * 0.022);
+      ['tl', 'tr', 'br', 'bl'].forEach(key => {
+        const pt = c[key];
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, handleR, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(100, 181, 246, 0.45)';
+        ctx.fill();
+        ctx.lineWidth = Math.max(3, src.width * 0.004);
+        ctx.strokeStyle = '#101D35';
+        ctx.stroke();
+
+        // Crosshair
+        ctx.beginPath();
+        ctx.moveTo(pt.x - handleR * 0.6, pt.y);
+        ctx.lineTo(pt.x + handleR * 0.6, pt.y);
+        ctx.moveTo(pt.x, pt.y - handleR * 0.6);
+        ctx.lineTo(pt.x, pt.y + handleR * 0.6);
+        ctx.strokeStyle = '#FFFDF7';
+        ctx.lineWidth = 2;
+        ctx.stroke();
       });
-
-      const finishDrag = (evt) => {
-        if (!draggingCornerKey) return;
-        draggingCornerKey = null;
-        try { canvas.releasePointerCapture(evt.pointerId); } catch (_) {}
-        evaluateAndRenderScan(false);
-      };
-
-      canvas.addEventListener('pointerup', finishDrag);
-      canvas.addEventListener('pointercancel', finishDrag);
     }
 
-    /**
-     * Evaluates an answers array against current answer keys and KKM.
-     */
-    function gradeAnswers(answers) {
-      const qCount = appState.sheet.questionCount;
-      let correct = 0;
-      let wrong = 0;
-      let blank = 0;
-
-      for (let i = 0; i < qCount; i++) {
-        const ans = answers[i] || '';
-        const key = appState.answerKeys[i] || '';
-        if (!ans) {
-          blank++;
-        } else if (key && ans === key) {
-          correct++;
-        } else {
-          wrong++;
-        }
-      }
-      const score = Number(((correct / qCount) * 100).toFixed(1));
-      const passed = score >= appState.kop.kkm;
-      return { correct, wrong, blank, score, passed };
-    }
-
-    function updateCurrentScanUI() {
+    function renderScanVerificationUI() {
       if (!currentScan) return;
-      const g = gradeAnswers(currentScan.answers);
+      const res = gradeAnswers(currentScan.answers);
+      currentScan.correct = res.correct;
+      currentScan.wrong = res.wrong;
+      currentScan.blank = res.blank;
+      currentScan.score = res.score;
+      currentScan.passed = res.passed;
 
-      document.getElementById('scan-score-big').textContent = g.score.toFixed(1);
-      document.getElementById('scan-correct-cnt').textContent = g.correct;
-      document.getElementById('scan-wrong-cnt').textContent = g.wrong;
-      document.getElementById('scan-blank-cnt').textContent = g.blank;
+      document.getElementById('scan-score-big').textContent = currentScan.score.toFixed(1);
+      document.getElementById('scan-correct-cnt').textContent = String(currentScan.correct);
+      document.getElementById('scan-wrong-cnt').textContent = String(currentScan.wrong);
+      document.getElementById('scan-blank-cnt').textContent = String(currentScan.blank);
 
       const pill = document.getElementById('scan-status-pill');
-      pill.textContent = g.passed ? 'TUNTAS' : 'REMEDIAL';
-      pill.className = `pixel-badge mt-2 ${g.passed ? 'bg-pixel-green text-cream-50' : 'bg-pixel-red text-cream-50'}`;
+      pill.textContent = currentScan.passed ? 'TUNTAS' : 'REMEDIAL';
+      pill.className = `pixel-badge mt-2 ${currentScan.passed ? 'bg-pixel-green text-cream-50' : 'bg-pixel-red text-cream-50'}`;
 
-      // Render clickable chips for quick manual override
-      const chipsWrap = document.getElementById('scan-answers-chips');
-      chipsWrap.innerHTML = '';
+      const chipsEl = document.getElementById('scan-answers-chips');
+      chipsEl.innerHTML = '';
       const opts = ['', ...OPTION_LETTERS.slice(0, appState.sheet.optionCount)];
 
       currentScan.answers.forEach((ans, idx) => {
         const key = appState.answerKeys[idx] || '';
         const isCorrect = ans && key && ans === key;
-        const colorCls = !ans
-          ? 'bg-pixel-amber text-navy-900'
-          : isCorrect
-            ? 'bg-pixel-green text-cream-50'
-            : 'bg-pixel-red text-cream-50';
+        const isBlank = !ans;
 
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = `${colorCls} border-2 border-navy-900 rounded px-2 py-1 text-[11px] font-bold cursor-pointer hover:opacity-85`;
-        chip.textContent = `${idx + 1}:${ans || '-'}`;
-        chip.title = `Klik untuk ganti jawaban nomor ${idx + 1} (Kunci: ${key || '-'})`;
-        chip.onclick = () => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `px-2 py-1 text-[11px] font-bold border-2 border-navy-900 rounded ${
+          isBlank
+            ? 'bg-pixel-amber/40 text-navy-900'
+            : isCorrect
+              ? 'bg-pixel-green text-cream-50'
+              : 'bg-pixel-red text-cream-50'
+        }`;
+        btn.textContent = `${idx + 1}:${ans || '-'}`;
+        btn.title = `Kunci: ${key || '-'} (Klik untuk ubah)`;
+        btn.onclick = () => {
           const nextIdx = (opts.indexOf(ans) + 1) % opts.length;
           currentScan.answers[idx] = opts[nextIdx];
-          updateCurrentScanUI();
+          renderScanVerificationUI();
         };
-        chipsWrap.appendChild(chip);
+        chipsEl.appendChild(btn);
       });
+    }
+
+    function onSensitivityChange(val) {
+      scanState.sensitivity = Number(val);
+      const label = val >= 70 ? 'SENSITIF' : val >= 45 ? 'NORMAL' : 'KETAT';
+      document.getElementById('scan-sensitivity-val').textContent = `${val}% (${label})`;
+      readOMRFromCurrentScan(false);
+    }
+
+    function autoSnapCorners() {
+      if (!scanState.sourceCanvas) return;
+      const res = detectFiducialsAuto(scanState.sourceCanvas);
+      scanState.corners = res.corners;
+      readOMRFromCurrentScan(false);
+      showToast(res.found ? 'Sudut dikunci ulang secara otomatis.' : 'Sudut tidak ditemukan, menggunakan bingkai default.', res.found ? 'success' : 'warning');
+    }
+
+    function resetCornersToFrame() {
+      if (!scanState.sourceCanvas) return;
+      scanState.corners = getDefaultFrameCorners(scanState.sourceCanvas.width, scanState.sourceCanvas.height);
+      readOMRFromCurrentScan(false);
+      showToast('Bingkai sudut direset ke posisi awal.', 'info');
+    }
+
+    function rotateScanImage90() {
+      if (!scanState.sourceCanvas) return;
+      const oldC = scanState.sourceCanvas;
+      const newC = document.createElement('canvas');
+      newC.width = oldC.height;
+      newC.height = oldC.width;
+      const ctx = newC.getContext('2d');
+      ctx.translate(newC.width / 2, newC.height / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.drawImage(oldC, -oldC.width / 2, -oldC.height / 2);
+      processImageForOMR(newC, 'upload');
+    }
+
+    /**
+     * Enable touch & mouse dragging of the 4 blue corner handles on the annotated canvas.
+     */
+    function initCornerDragHandlers() {
+      const canvas = document.getElementById('scan-annotated-canvas');
+      if (!canvas) return;
+
+      const getCanvasPoint = e => {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+          x: ((clientX - rect.left) / rect.width) * canvas.width,
+          y: ((clientY - rect.top) / rect.height) * canvas.height
+        };
+      };
+
+      const startDrag = e => {
+        if (!scanState.corners) return;
+        const pt = getCanvasPoint(e);
+        const hitR = Math.max(28, canvas.width * 0.055);
+        let closest = null;
+        let minDist = Infinity;
+        ['tl', 'tr', 'br', 'bl'].forEach(k => {
+          const c = scanState.corners[k];
+          const d = Math.hypot(pt.x - c.x, pt.y - c.y);
+          if (d < hitR && d < minDist) {
+            minDist = d;
+            closest = k;
+          }
+        });
+        if (closest) {
+          scanState.draggingCorner = closest;
+          e.preventDefault();
+        }
+      };
+
+      const moveDrag = e => {
+        if (!scanState.draggingCorner || !scanState.corners) return;
+        e.preventDefault();
+        const pt = getCanvasPoint(e);
+        scanState.corners[scanState.draggingCorner] = {
+          x: Math.max(0, Math.min(canvas.width, pt.x)),
+          y: Math.max(0, Math.min(canvas.height, pt.y))
+        };
+        readOMRFromCurrentScan(false);
+      };
+
+      const endDrag = () => {
+        scanState.draggingCorner = null;
+      };
+
+      canvas.addEventListener('mousedown', startDrag);
+      window.addEventListener('mousemove', moveDrag);
+      window.addEventListener('mouseup', endDrag);
+
+      canvas.addEventListener('touchstart', startDrag, { passive: false });
+      window.addEventListener('touchmove', moveDrag, { passive: false });
+      window.addEventListener('touchend', endDrag);
+    }
+
+    /**
+     * Generate a realistic filled LJK sheet and run it through the actual OMR scanner for demo/testing.
+     */
+    function runSimulatedScan() {
+      ensureAnswerKeysLength(true);
+      const qCount = appState.sheet.questionCount;
+      const opts = OPTION_LETTERS.slice(0, appState.sheet.optionCount);
+      const nisDigits = appState.sheet.nisDigits;
+
+      const demoNames = ['Andi Pratama', 'Budi Santoso', 'Citra Lestari', 'Dewi Anggraini', 'Eko Wijaya', 'Fajar Nugroho', 'Gita Permata', 'Hendra Kusuma'];
+      const demoName = demoNames[Math.floor(Math.random() * demoNames.length)];
+      const demoNis = String(Math.floor(Math.pow(10, nisDigits - 1) + Math.random() * 8 * Math.pow(10, nisDigits - 1))).slice(0, nisDigits);
+      const accuracy = 0.6 + Math.random() * 0.35;
+
+      const demoAnswers = [];
+      for (let i = 0; i < qCount; i++) {
+        const key = appState.answerKeys[i] || opts[0];
+        if (Math.random() < accuracy) {
+          demoAnswers.push(key);
+        } else if (Math.random() < 0.08) {
+          demoAnswers.push('');
+        } else {
+          demoAnswers.push(opts[Math.floor(Math.random() * opts.length)]);
+        }
+      }
+
+      const simCanvas = document.createElement('canvas');
+      simCanvas.width = SHEET_W;
+      simCanvas.height = SHEET_H;
+      const ctx = simCanvas.getContext('2d');
+      drawOMRSheet(ctx, { nis: demoNis, name: demoName, answers: demoAnswers });
+
+      processImageForOMR(simCanvas, 'demo');
+      document.getElementById('scan-student-name').value = demoName;
     }
 
     function saveCurrentScanToDB() {
       if (!currentScan) return;
-      const nis = document.getElementById('scan-student-nis').value.trim() || '000000';
+      const nis = document.getElementById('scan-student-nis').value.trim() || '-';
       const name = document.getElementById('scan-student-name').value.trim() || `Siswa ${nis}`;
-      const g = gradeAnswers(currentScan.answers);
+      const graded = gradeAnswers(currentScan.answers);
 
-      const record = {
+      appState.students.unshift({
         id: 'stu_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
         nis,
         name,
         answers: [...currentScan.answers],
-        ...g,
+        ...graded,
         scannedAt: new Date().toLocaleString('id-ID')
-      };
+      });
 
-      appState.students.unshift(record);
       saveState();
+      updateHeaderStatus();
       discardCurrentScan();
-      showToast(`Hasil ${name} (Nilai: ${g.score}) tersimpan ke database!`, 'success');
+      showToast(`Hasil ${name} (Nilai: ${graded.score}) tersimpan!`, 'success');
     }
 
     function discardCurrentScan() {
@@ -2875,206 +2609,230 @@
     /* ========================================================================
        6. STUDENT RESULTS DATABASE & EXCEL EXPORT
        ======================================================================== */
-    function regradeAllStudents() {
-      appState.students = appState.students.map(s => {
-        const g = gradeAnswers(s.answers || []);
-        return { ...s, ...g };
-      });
-      saveState();
-    }
-
     function renderResultsTable() {
-      document.getElementById('results-kkm-label').textContent = appState.kop.kkm;
-      document.getElementById('results-total-label').textContent = appState.students.length;
+      const kkmLabel = document.getElementById('results-kkm-label');
+      const totalLabel = document.getElementById('results-total-label');
+      if (kkmLabel) kkmLabel.textContent = String(appState.kop.kkm);
+      if (totalLabel) totalLabel.textContent = String(appState.students.length);
 
       const emptyEl = document.getElementById('results-empty');
-      const wrapEl = document.getElementById('results-table-wrap');
+      const tableWrap = document.getElementById('results-table-wrap');
+      const tbody = document.getElementById('results-tbody');
 
       if (appState.students.length === 0) {
         emptyEl.classList.remove('hidden');
-        wrapEl.classList.add('hidden');
+        tableWrap.classList.add('hidden');
         return;
       }
 
       emptyEl.classList.add('hidden');
-      wrapEl.classList.remove('hidden');
+      tableWrap.classList.remove('hidden');
 
-      const query = (document.getElementById('results-search').value || '').toLowerCase();
-      const filter = document.getElementById('results-filter').value;
+      const query = (document.getElementById('results-search')?.value || '').trim().toLowerCase();
+      const filter = document.getElementById('results-filter')?.value || 'all';
 
       const filtered = appState.students.filter(s => {
-        const matchQuery = s.name.toLowerCase().includes(query) || String(s.nis).toLowerCase().includes(query);
+        const matchText = !query || String(s.name).toLowerCase().includes(query) || String(s.nis).toLowerCase().includes(query);
         const matchStatus = filter === 'all' || (filter === 'pass' && s.passed) || (filter === 'fail' && !s.passed);
-        return matchQuery && matchStatus;
+        return matchText && matchStatus;
       });
 
-      const tbody = document.getElementById('results-tbody');
       tbody.innerHTML = '';
-
       if (filtered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-navy-700">Tidak ada siswa yang cocok dengan pencarian.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-navy-700">Tidak ada data yang cocok dengan pencarian.</td></tr>`;
         return;
       }
 
-      filtered.forEach((s, i) => {
+      filtered.forEach((s, idx) => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td class="text-center font-bold">${i + 1}</td>
-          <td class="font-mono font-bold">${escapeHtml(s.nis)}</td>
-          <td class="font-bold text-navy-900">${escapeHtml(s.name)}</td>
-          <td class="text-center whitespace-nowrap">
+          <td class="text-center font-bold">${idx + 1}</td>
+          <td class="font-mono">${escapeHtml(s.nis)}</td>
+          <td class="font-bold">${escapeHtml(s.name)}</td>
+          <td class="text-center">
             <span class="text-pixel-green font-bold">${s.correct}</span> /
             <span class="text-pixel-red font-bold">${s.wrong}</span> /
             <span class="text-pixel-amber font-bold">${s.blank}</span>
           </td>
-          <td class="text-center font-pixel text-xs">${s.score.toFixed(1)}</td>
+          <td class="text-center font-pixel text-xs">${Number(s.score).toFixed(1)}</td>
           <td class="text-center">
             <span class="pixel-badge ${s.passed ? 'bg-pixel-green text-cream-50' : 'bg-pixel-red text-cream-50'}">
               ${s.passed ? 'TUNTAS' : 'REMEDIAL'}
             </span>
           </td>
           <td class="text-center whitespace-nowrap">
-            <button onclick="viewStudentDetail('${s.id}')" class="pixel-btn pixel-btn-sky px-2 py-1 text-[9px] mr-1">LIHAT</button>
-            <button onclick="deleteStudent('${s.id}')" class="pixel-btn pixel-btn-red px-2 py-1 text-[9px]">HAPUS</button>
+            <button onclick="showStudentDetail('${s.id}')" class="pixel-btn pixel-btn-sky px-2 py-1 text-[8px]">DETAIL</button>
+            <button onclick="deleteStudent('${s.id}')" class="pixel-btn pixel-btn-red px-2 py-1 text-[8px]">HAPUS</button>
           </td>
         `;
         tbody.appendChild(tr);
       });
     }
 
-    function viewStudentDetail(id) {
-      const s = appState.students.find(st => st.id === id);
+    function showStudentDetail(studentId) {
+      const s = appState.students.find(x => x.id === studentId);
       if (!s) return;
 
       const body = document.getElementById('modal-detail-body');
-      let gridHtml = '<div class="grid grid-cols-4 sm:grid-cols-5 gap-1.5 mt-3">';
-      for (let i = 0; i < appState.sheet.questionCount; i++) {
+      const qCount = appState.sheet.questionCount;
+      let gridHtml = '<div class="grid grid-cols-4 sm:grid-cols-5 gap-1.5 mt-2">';
+      for (let i = 0; i < qCount; i++) {
         const ans = s.answers[i] || '-';
         const key = appState.answerKeys[i] || '-';
-        const ok = ans !== '-' && ans === key;
-        const cls = ans === '-'
-          ? 'bg-cream-200 text-navy-700'
-          : ok
-            ? 'bg-pixel-green/20 border-pixel-green text-navy-900'
-            : 'bg-pixel-red/20 border-pixel-red text-navy-900';
+        const isCorrect = ans !== '-' && ans === key;
+        const cls = ans === '-' ? 'bg-pixel-amber/30' : isCorrect ? 'bg-pixel-green/25 border-pixel-green' : 'bg-pixel-red/25 border-pixel-red';
         gridHtml += `
           <div class="border-2 border-navy-900 rounded p-1.5 text-center ${cls}">
-            <div class="font-bold text-[10px]">#${i + 1}</div>
-            <div class="font-pixel text-[10px] mt-0.5">${ans}</div>
-            <div class="text-[9px] opacity-75">K:${key}</div>
+            <div class="text-[10px] text-navy-700">#${i + 1}</div>
+            <div class="font-bold">${escapeHtml(ans)} <span class="text-[10px] font-normal">(${escapeHtml(key)})</span></div>
           </div>
         `;
       }
       gridHtml += '</div>';
 
       body.innerHTML = `
-        <div class="pixel-inset p-3 grid grid-cols-2 gap-2">
-          <div><span class="text-navy-700">Nama:</span><br/><strong>${escapeHtml(s.name)}</strong></div>
-          <div><span class="text-navy-700">NIS:</span><br/><strong>${escapeHtml(s.nis)}</strong></div>
-          <div><span class="text-navy-700">Nilai Akhir:</span><br/><strong class="font-pixel text-sm">${s.score.toFixed(1)}</strong> (${s.passed ? 'TUNTAS' : 'REMEDIAL'})</div>
-          <div><span class="text-navy-700">Rincian:</span><br/>Benar ${s.correct} • Salah ${s.wrong} • Kosong ${s.blank}</div>
+        <div class="pixel-inset p-3 space-y-1">
+          <p><strong>Nama:</strong> ${escapeHtml(s.name)}</p>
+          <p><strong>NIS:</strong> ${escapeHtml(s.nis)}</p>
+          <p><strong>Nilai:</strong> ${Number(s.score).toFixed(1)} (${s.passed ? 'TUNTAS' : 'REMEDIAL'}) • Benar: ${s.correct}, Salah: ${s.wrong}, Kosong: ${s.blank}</p>
+          <p><strong>Waktu Pindai:</strong> ${escapeHtml(s.scannedAt || '-')}</p>
         </div>
-        <p class="font-bold text-navy-900 pt-1">Rincian Jawaban vs Kunci (K):</p>
+        <p class="font-bold uppercase mt-2">Rincian Jawaban (Siswa / Kunci):</p>
         ${gridHtml}
       `;
       document.getElementById('modal-detail').classList.remove('hidden');
     }
 
-    function deleteStudent(id) {
-      const s = appState.students.find(st => st.id === id);
+    function deleteStudent(studentId) {
+      const s = appState.students.find(x => x.id === studentId);
       if (!s) return;
-      openConfirmModal(
-        'HAPUS DATA SISWA',
-        `Hapus hasil ujian atas nama "${s.name}" (NIS: ${s.nis})?`,
-        () => {
-          appState.students = appState.students.filter(st => st.id !== id);
-          saveState();
-          renderResultsTable();
-          showToast('Data siswa dihapus.', 'info');
-        }
-      );
+      openConfirm('HAPUS DATA SISWA', `Hapus hasil ujian atas nama "${s.name}"?`, () => {
+        appState.students = appState.students.filter(x => x.id !== studentId);
+        saveState();
+        updateHeaderStatus();
+        renderResultsTable();
+        showToast('Data siswa dihapus.', 'info');
+      });
     }
 
     function confirmClearStudents() {
       if (appState.students.length === 0) return;
-      openConfirmModal(
+      openConfirm(
         'HAPUS SEMUA HASIL',
-        `Anda akan menghapus seluruh ${appState.students.length} data hasil siswa dari database. Lanjutkan?`,
+        `Anda akan menghapus seluruh ${appState.students.length} data siswa. Tindakan ini tidak bisa dibatalkan.`,
         () => {
           appState.students = [];
           saveState();
+          updateHeaderStatus();
           renderResultsTable();
           renderAnalysisView();
-          showToast('Semua data siswa telah dihapus.', 'info');
+          showToast('Seluruh database siswa telah dikosongkan.', 'info');
         }
       );
     }
 
     function seedSampleClassData() {
-      const names = [
-        'Ahmad Fauzi', 'Bella Saphira', 'Candra Kirana', 'Dina Mariana',
-        'Eka Putra', 'Farah Quinn', 'Gilang Ramadhan', 'Hana Pertiwi',
-        'Irfan Hakim', 'Kartika Sari'
-      ];
+      ensureAnswerKeysLength(true);
+      const qCount = appState.sheet.questionCount;
       const opts = OPTION_LETTERS.slice(0, appState.sheet.optionCount);
+      const nisDigits = appState.sheet.nisDigits;
+
+      const names = [
+        'Aditya Rahman', 'Bella Kartika', 'Cahya Putra', 'Dina Marlina', 'Erlangga Saputra',
+        'Fitri Handayani', 'Galih Prakoso', 'Hana Salsabila', 'Ilham Maulana', 'Jihan Aurelia'
+      ];
 
       names.forEach((name, idx) => {
-        const nis = String(202600 + idx + 1).slice(-appState.sheet.nisDigits).padStart(appState.sheet.nisDigits, '0');
-        // Give varied student proficiency levels (45% to 95%)
+        const nis = String(202600 + idx + 1).padStart(nisDigits, '0').slice(-nisDigits);
         const skill = 0.45 + (idx / names.length) * 0.5;
         const answers = [];
-        for (let q = 0; q < appState.sheet.questionCount; q++) {
+        for (let q = 0; q < qCount; q++) {
           const key = appState.answerKeys[q] || opts[0];
-          const r = Math.random();
-          if (r < skill) {
+          if (Math.random() < skill) {
             answers.push(key);
-          } else if (r < 0.96) {
-            const wrongOpts = opts.filter(o => o !== key);
-            answers.push(wrongOpts[Math.floor(Math.random() * wrongOpts.length)]);
-          } else {
+          } else if (Math.random() < 0.06) {
             answers.push('');
+          } else {
+            answers.push(opts[Math.floor(Math.random() * opts.length)]);
           }
         }
-        const g = gradeAnswers(answers);
+        const graded = gradeAnswers(answers);
         appState.students.push({
-          id: 'demo_' + Date.now() + '_' + idx,
+          id: `demo_${Date.now()}_${idx}`,
           nis,
           name,
           answers,
-          ...g,
+          ...graded,
           scannedAt: new Date().toLocaleString('id-ID')
         });
       });
 
       saveState();
+      updateHeaderStatus();
       renderResultsTable();
       renderAnalysisView();
-      showToast('10 data siswa simulasi berhasil ditambahkan!', 'success');
+      showToast('10 data siswa demo berhasil ditambahkan!', 'success');
     }
 
     /**
-     * Export Student Results to Excel (.xlsx) via SheetJS.
+     * Helper to reliably trigger .xlsx file download across desktop, mobile, and iframe browsers.
+     */
+    function downloadExcelWorkbook(wb, filename) {
+      const wbOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      const blob = new Blob([wbOut], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 150);
+    }
+
+    /**
+     * Export Student Results + All Individual Answers (1 to last question) to Excel (.xlsx).
      */
     function exportResultsExcel() {
       if (appState.students.length === 0) {
         showToast('Tidak ada data siswa untuk diekspor.', 'warning');
         return;
       }
+      if (typeof XLSX === 'undefined') {
+        showToast('Library Excel belum termuat. Periksa koneksi internet Anda.', 'error');
+        return;
+      }
       try {
+        regradeAllStudents();
+        const qCount = Number(appState.sheet.questionCount);
+        const qHeaders = Array.from({ length: qCount }, (_, idx) => `No.${idx + 1}`);
+        const keyRowAnswers = Array.from({ length: qCount }, (_, idx) => appState.answerKeys[idx] || '-');
+
         const wb = XLSX.utils.book_new();
         const rows = [
-          ['REKAP HASIL UJIAN SISWA - PIXELGRADE OMR'],
+          ['REKAP HASIL UJIAN & JAWABAN SISWA - PIXELGRADE OMR'],
           ['Sekolah', appState.kop.school, '', 'Mata Pelajaran', appState.kop.subject],
           ['Judul Ujian', appState.kop.title, '', 'Kelas / KKM', `${appState.kop.className} / KKM ${appState.kop.kkm}`],
+          ['Jumlah Soal', `${qCount} Pilihan Ganda`, '', 'Total Peserta', appState.students.length],
           [],
-          ['No', 'NIS', 'Nama Siswa', 'Benar', 'Salah', 'Kosong', 'Nilai', 'Status', 'Waktu Pindai']
+          ['No', 'NIS', 'Nama Siswa', ...qHeaders, 'Benar', 'Salah', 'Kosong', 'Nilai', 'Status', 'Waktu Pindai'],
+          ['', '', 'KUNCI JAWABAN', ...keyRowAnswers, qCount, 0, 0, 100, 'KUNCI', '']
         ];
 
         appState.students.forEach((s, i) => {
+          const studentAnswers = Array.from({ length: qCount }, (_, idx) => {
+            const ans = s.answers && s.answers[idx] ? s.answers[idx] : '-';
+            return ans;
+          });
           rows.push([
             i + 1,
-            s.nis,
-            s.name,
+            String(s.nis || ''),
+            s.name || '',
+            ...studentAnswers,
             s.correct,
             s.wrong,
             s.blank,
@@ -3086,14 +2844,22 @@
 
         const ws = XLSX.utils.aoa_to_sheet(rows);
         ws['!cols'] = [
-          { wch: 5 }, { wch: 14 }, { wch: 24 }, { wch: 8 },
-          { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 20 }
+          { wch: 5 },  // No
+          { wch: 14 }, // NIS
+          { wch: 24 }, // Nama Siswa
+          ...Array.from({ length: qCount }, () => ({ wch: 6 })), // No.1 .. No.N
+          { wch: 8 },  // Benar
+          { wch: 8 },  // Salah
+          { wch: 8 },  // Kosong
+          { wch: 9 },  // Nilai
+          { wch: 12 }, // Status
+          { wch: 20 }  // Waktu Pindai
         ];
         XLSX.utils.book_append_sheet(wb, ws, 'Hasil Siswa');
 
         const safeSubj = (appState.kop.subject || 'Ujian').replace(/[^a-zA-Z0-9]/g, '_');
-        XLSX.writeFile(wb, `Hasil_Siswa_${safeSubj}.xlsx`);
-        showToast('File Excel Hasil Siswa berhasil diunduh!', 'success');
+        downloadExcelWorkbook(wb, `Hasil_Siswa_${safeSubj}.xlsx`);
+        showToast('File Excel Hasil & Jawaban Siswa (No.1-' + qCount + ') berhasil diunduh!', 'success');
       } catch (err) {
         console.error(err);
         showToast('Gagal mengekspor Excel.', 'error');
@@ -3308,7 +3074,7 @@
         XLSX.utils.book_append_sheet(wb, wsMatrix, 'Matriks Jawaban');
 
         const safeSubj = (appState.kop.subject || 'Ujian').replace(/[^a-zA-Z0-9]/g, '_');
-        XLSX.writeFile(wb, `Analisis_Ujian_${safeSubj}.xlsx`);
+        downloadExcelWorkbook(wb, `Analisis_Ujian_${safeSubj}.xlsx`);
         showToast('File Excel Analisis Lengkap berhasil diunduh!', 'success');
       } catch (err) {
         console.error(err);
