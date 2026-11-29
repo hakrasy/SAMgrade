@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>PixelGrade OMR - Pemeriksa Jawaban Ujian 8-Bit</title>
+  <title>SAMgrade - Pemeriksa Jawaban Ujian 8-Bit</title>
 
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -392,7 +392,7 @@
           </svg>
         </div>
         <div>
-          <h1 class="font-pixel text-xs sm:text-sm text-skybit-300 tracking-wider">PIXELGRADE OMR</h1>
+          <h1 class="font-pixel text-xs sm:text-sm text-skybit-300 tracking-wider">SAMGRADE</h1>
           <p id="header-exam-meta" class="text-[11px] sm:text-xs text-cream-200 truncate max-w-[190px] sm:max-w-md">
             Matematika • Kelas XII IPA 1
           </p>
@@ -1834,7 +1834,7 @@
       ctx.fillStyle = '#55657D';
       ctx.font = '13px "Space Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('PIXELGRADE OMR SHEET • PASTIKAN 4 KOTAK HITAM SUDUT TERLIHAT JELAS SAAT DIPINDAI', L.W / 2, L.H - 30);
+      ctx.fillText('SAMgrade • PASTIKAN 4 KOTAK HITAM SUDUT TERLIHAT JELAS SAAT DIPINDAI', L.W / 2, L.H - 30);
     }
 
     function renderSheetPreview() {
@@ -2883,7 +2883,7 @@
 
         const wb = XLSX.utils.book_new();
         const rows = [
-          ['REKAP HASIL UJIAN & JAWABAN SISWA - PIXELGRADE OMR'],
+          ['REKAP HASIL UJIAN & JAWABAN SISWA - SAMgrade'],
           ['Sekolah', appState.kop.school, '', 'Mata Pelajaran', appState.kop.subject],
           ['Judul Ujian', appState.kop.title, '', 'Kelas / KKM', `${appState.kop.className} / KKM ${appState.kop.kkm}`],
           ['Jumlah Soal', `${qCount} Pilihan Ganda`, '', 'Total Peserta', appState.students.length],
@@ -3086,7 +3086,7 @@
 
         // Sheet 1: Ringkasan Statistik
         const summaryRows = [
-          ['LAPORAN ANALISIS UJIAN - PIXELGRADE OMR'],
+          ['LAPORAN ANALISIS UJIAN - SAMgrade'],
           ['Sekolah', appState.kop.school],
           ['Judul Ujian', appState.kop.title],
           ['Mata Pelajaran', appState.kop.subject],
