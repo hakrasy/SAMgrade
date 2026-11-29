@@ -1594,38 +1594,75 @@
         ctx.fillRect(pt.x - half, pt.y - half, L.fidSize, L.fidSize);
       });
 
-      // KOP Header Box (x: 115..1125, y: 115..270)
+      // KOP Header Box (x: 115..1125, y: 115..270) - Ink-saving White Background
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(115, 115, 1010, 155);
       ctx.strokeStyle = '#101D35';
       ctx.lineWidth = 4;
       ctx.strokeRect(115, 115, 1010, 155);
 
-      ctx.fillStyle = '#101D35';
+      // Subtle inner cream & blue accent lines (ink-saving)
+      ctx.strokeStyle = '#DFD2B5';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(122, 122, 996, 141);
+
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+
+      // School Name in Navy
+      ctx.fillStyle = '#101D35';
       ctx.font = 'bold 34px "Space Mono", monospace';
-      ctx.fillText((appState.kop.school || 'NAMA SEKOLAH').toUpperCase(), L.W / 2, 155);
+      ctx.fillText((appState.kop.school || 'NAMA SEKOLAH').toUpperCase(), L.W / 2, 154);
 
-      ctx.font = 'bold 24px "Space Mono", monospace';
-      ctx.fillText((appState.kop.title || 'UJIAN PILIHAN GANDA').toUpperCase(), L.W / 2, 198);
+      // Exam Title in Blue
+      ctx.fillStyle = '#2B7CC3';
+      ctx.font = 'bold 23px "Space Mono", monospace';
+      ctx.fillText((appState.kop.title || 'UJIAN PILIHAN GANDA').toUpperCase(), L.W / 2, 196);
 
-      ctx.font = '18px "Space Mono", monospace';
+      // Thin divider line in Cream
+      ctx.beginPath();
+      ctx.moveTo(165, 218);
+      ctx.lineTo(1075, 218);
+      ctx.strokeStyle = '#D5C39E';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Metadata in Warm Cream-Gold & Navy accents
+      ctx.fillStyle = '#9C8253';
+      ctx.font = 'bold 17px "Space Mono", monospace';
       ctx.fillText(
         `MAPEL: ${appState.kop.subject}   |   KELAS: ${appState.kop.className}   |   LEMBAR JAWABAN OMR`,
         L.W / 2,
-        240
+        242
       );
 
       // Left Box: Student Identity & Instructions (x: 115..605, y: 295..735)
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(115, 295, 490, 440);
       ctx.strokeStyle = '#101D35';
       ctx.lineWidth = 3;
       ctx.strokeRect(115, 295, 490, 440);
 
-      ctx.fillStyle = '#101D35';
-      ctx.fillRect(115, 295, 490, 44);
+      // Left Box Header - White Background with Navy & Blue text + Cream accent line
       ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(117, 297, 486, 42);
+      ctx.beginPath();
+      ctx.moveTo(115, 339);
+      ctx.lineTo(605, 339);
+      ctx.strokeStyle = '#101D35';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(115, 343);
+      ctx.lineTo(605, 343);
+      ctx.strokeStyle = '#DFD2B5';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#101D35';
       ctx.font = 'bold 18px "Space Mono", monospace';
       ctx.textAlign = 'left';
-      ctx.fillText('IDENTITAS PESERTA UJIAN', 135, 318);
+      ctx.fillText('IDENTITAS PESERTA UJIAN', 135, 319);
 
       ctx.fillStyle = '#101D35';
       ctx.font = 'bold 17px "Space Mono", monospace';
@@ -1652,27 +1689,44 @@
         }
       });
 
-      // Filling instructions at bottom of left box
-      ctx.fillStyle = '#EFE5CE';
+      // Filling instructions at bottom of left box - Ink-saving White Background
+      ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(130, 642, 460, 78);
-      ctx.strokeStyle = '#101D35';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#C9B48A';
+      ctx.lineWidth = 2.5;
       ctx.strokeRect(130, 642, 460, 78);
-      ctx.fillStyle = '#101D35';
+      ctx.fillStyle = '#2B7CC3';
       ctx.font = 'bold 14px "Space Mono", monospace';
       ctx.fillText('PETUNJUK PENGISIAN:', 142, 664);
+      ctx.fillStyle = '#101D35';
       ctx.font = '13px "Space Mono", monospace';
       ctx.fillText('• Hitamkan bulatan penuh dengan pensil 2B/pulpen.', 142, 686);
       ctx.fillText('• Jangan melipat atau mengotori 4 kotak sudut.', 142, 706);
 
       // Right Box: NIS Bubble Grid
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(L.nisBox.x, L.nisBox.y, L.nisBox.w, L.nisBox.h);
       ctx.strokeStyle = '#101D35';
       ctx.lineWidth = 3;
       ctx.strokeRect(L.nisBox.x, L.nisBox.y, L.nisBox.w, L.nisBox.h);
 
-      ctx.fillStyle = '#101D35';
-      ctx.fillRect(L.nisBox.x, L.nisBox.y, L.nisBox.w, 44);
+      // Right Box Header - White Background with Blue/Navy Text + Cream Accent
       ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(L.nisBox.x + 2, L.nisBox.y + 2, L.nisBox.w - 4, 40);
+      ctx.beginPath();
+      ctx.moveTo(L.nisBox.x, L.nisBox.y + 44);
+      ctx.lineTo(L.nisBox.x + L.nisBox.w, L.nisBox.y + 44);
+      ctx.strokeStyle = '#101D35';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(L.nisBox.x, L.nisBox.y + 47);
+      ctx.lineTo(L.nisBox.x + L.nisBox.w, L.nisBox.y + 47);
+      ctx.strokeStyle = '#DFD2B5';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#2B7CC3';
       ctx.font = 'bold 18px "Space Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText(`NOMOR INDUK SISWA (${L.nisDigits} DIGIT)`, L.nisBox.x + L.nisBox.w / 2, L.nisBox.y + 23);
@@ -1706,23 +1760,38 @@
             ctx.strokeStyle = '#101D35';
             ctx.stroke();
             ctx.fillStyle = '#101D35';
-            ctx.font = 'bold 13px "Space Mono", monospace';
+            ctx.font = `bold ${Math.max(11, Math.floor(b.r * 1.05))}px "Space Mono", monospace`;
             ctx.fillText(String(d), b.x, b.y + 1);
           }
         }
       }
 
-      // PG Answer Section Header & Columns
-      ctx.fillStyle = '#101D35';
-      ctx.fillRect(L.pgBox.x, L.pgBox.y, L.pgBox.w, L.pgHeaderH);
+      // PG Answer Section Header & Columns - Ink-saving White Background
       ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(L.pgBox.x, L.pgBox.y, L.pgBox.w, L.pgHeaderH);
+      ctx.strokeStyle = '#101D35';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(L.pgBox.x, L.pgBox.y, L.pgBox.w, L.pgHeaderH);
+      ctx.beginPath();
+      ctx.moveTo(L.pgBox.x + 3, L.pgBox.y + L.pgHeaderH - 4);
+      ctx.lineTo(L.pgBox.x + L.pgBox.w - 3, L.pgBox.y + L.pgHeaderH - 4);
+      ctx.strokeStyle = '#DFD2B5';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
       ctx.font = 'bold 19px "Space Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(
-        `JAWABAN PILIHAN GANDA (${appState.sheet.questionCount} SOAL • OPSI A - ${OPTION_LETTERS[appState.sheet.optionCount - 1]})`,
-        L.pgBox.x + L.pgBox.w / 2,
-        L.pgBox.y + L.pgHeaderH / 2
-      );
+      ctx.fillStyle = '#101D35';
+      const pgTitleMain = `JAWABAN PILIHAN GANDA`;
+      const pgTitleSub = `  (${appState.sheet.questionCount} SOAL • OPSI A - ${OPTION_LETTERS[appState.sheet.optionCount - 1]})`;
+      const mainW = ctx.measureText(pgTitleMain).width;
+      const subW = ctx.measureText(pgTitleSub).width;
+      const startX = L.pgBox.x + L.pgBox.w / 2 - (mainW + subW) / 2;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#101D35';
+      ctx.fillText(pgTitleMain, startX, L.pgBox.y + L.pgHeaderH / 2 - 1);
+      ctx.fillStyle = '#2B7CC3';
+      ctx.fillText(pgTitleSub, startX + mainW, L.pgBox.y + L.pgHeaderH / 2 - 1);
 
       // Draw column frames
       for (let c = 0; c < L.cols; c++) {
