@@ -292,6 +292,37 @@
       pointer-events: none;
     }
 
+    /* Interactive Draggable Scan Canvas */
+    #scan-annotated-canvas {
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: crosshair;
+    }
+
+    /* Pixel Range Slider */
+    input[type="range"].pixel-range {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 12px;
+      background: var(--cream-inset);
+      border: 2px solid var(--navy-dark);
+      border-radius: 4px;
+      outline: none;
+    }
+    input[type="range"].pixel-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 22px;
+      height: 22px;
+      background: var(--blue-light);
+      border: 2.5px solid var(--navy-dark);
+      border-radius: 4px;
+      cursor: pointer;
+      box-shadow: 2px 2px 0px var(--navy-dark);
+    }
+
     /* Custom Pixel Scrollbar */
     ::-webkit-scrollbar {
       width: 8px;
@@ -618,7 +649,8 @@
 
         <!-- CAMERA PANEL -->
         <div id="scan-panel-camera" class="space-y-3">
-          <div class="relative bg-navy-950 border-3 border-navy-900 rounded overflow-hidden aspect-[3/4] max-h-[480px] mx-auto flex items-center justify-center">
+          <!-- Exact A4 Aspect Ratio Viewfinder so overlay matches printed LJK 1:1 -->
+          <div id="camera-viewport" class="relative bg-navy-950 border-3 border-navy-900 rounded overflow-hidden aspect-[210/297] max-h-[540px] w-full max-w-[385px] mx-auto flex items-center justify-center">
             <video id="camera-video" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
 
             <!-- Idle Camera Placeholder -->
@@ -632,18 +664,50 @@
                 </svg>
               </div>
               <p class="font-pixel text-[10px] text-skybit-300">KAMERA BELUM AKTIF</p>
-              <p class="text-xs max-w-xs mx-auto">Tekan tombol di bawah untuk mengaktifkan kamera belakang dan sejajarkan 4 kotak hitam sudut LJK dengan bingkai.</p>
+              <p class="text-xs max-w-xs mx-auto">Aktifkan kamera belakang, lalu paskan 4 kotak hitam sudut LJK ke dalam 4 kotak target biru di layar.</p>
             </div>
 
-            <!-- 4 Corner Alignment Overlay Guides -->
-            <div id="camera-guides" class="hidden absolute inset-5 pointer-events-none">
-              <div class="camera-guide-corner top-0 left-0 border-t-4 border-l-4"></div>
-              <div class="camera-guide-corner top-0 right-0 border-t-4 border-r-4"></div>
-              <div class="camera-guide-corner bottom-0 left-0 border-b-4 border-l-4"></div>
-              <div class="camera-guide-corner bottom-0 right-0 border-b-4 border-r-4"></div>
-              <div class="absolute bottom-2 left-0 right-0 text-center">
-                <span class="bg-navy-900/80 text-skybit-300 font-pixel text-[8px] px-2 py-1 rounded">
-                  SEJAJARKAN 4 KOTAK HITAM SUDUT
+            <!-- Enhanced Proportional A4 Alignment Guide Overlay -->
+            <div id="camera-guides" class="hidden absolute inset-0 pointer-events-none">
+              <svg viewBox="0 0 1240 1754" class="w-full h-full" preserveAspectRatio="none">
+                <!-- Outer darkened mask outside fiducial boundary -->
+                <path d="M0,0 H1240 V1754 H0 Z M84,84 V1670 H1156 V84 Z" fill="rgba(10, 18, 33, 0.42)" fill-rule="evenodd"/>
+
+                <!-- Main Fiducial Boundary Box -->
+                <rect x="84" y="84" width="1072" height="1586" fill="none" stroke="#64B5F6" stroke-width="6" stroke-dasharray="22,14"/>
+
+                <!-- 4 Corner Target Boxes matching exact LJK Fiducial Markers (60..108) -->
+                <g stroke="#93D5FA" stroke-width="8" fill="rgba(100, 181, 246, 0.25)">
+                  <rect x="54" y="54" width="60" height="60" rx="4"/>
+                  <rect x="1126" y="54" width="60" height="60" rx="4"/>
+                  <rect x="54" y="1640" width="60" height="60" rx="4"/>
+                  <rect x="1126" y="1640" width="60" height="60" rx="4"/>
+                </g>
+                <!-- Center crosshairs inside each corner target -->
+                <g fill="#FFFDF7">
+                  <circle cx="84" cy="84" r="8"/>
+                  <circle cx="1156" cy="84" r="8"/>
+                  <circle cx="84" cy="1670" r="8"/>
+                  <circle cx="1156" cy="1670" r="8"/>
+                </g>
+
+                <!-- Zone Guide: KOP & NIS Area -->
+                <rect x="115" y="115" width="1010" height="155" fill="none" stroke="rgba(147, 213, 250, 0.55)" stroke-width="4" stroke-dasharray="12,10"/>
+                <rect x="630" y="295" width="480" height="440" fill="none" stroke="rgba(147, 213, 250, 0.55)" stroke-width="4" stroke-dasharray="12,10"/>
+
+                <!-- Zone Guide: PG Answer Grid Area -->
+                <rect x="115" y="745" width="1010" height="880" fill="none" stroke="rgba(46, 158, 107, 0.75)" stroke-width="5" stroke-dasharray="16,12"/>
+              </svg>
+
+              <!-- Floating Helper Labels -->
+              <div class="absolute top-3 left-0 right-0 text-center">
+                <span class="bg-navy-900/90 text-skybit-300 border border-skybit-400 font-pixel text-[8px] px-2.5 py-1 rounded">
+                  PASKAN 4 KOTAK HITAM KE TARGET BIRU
+                </span>
+              </div>
+              <div class="absolute bottom-3 left-0 right-0 text-center">
+                <span class="bg-navy-900/85 text-cream-50 font-mono text-[10px] px-2.5 py-1 rounded">
+                  Area Hijau = Pilihan Ganda • Tetap stabil lalu Jepret
                 </span>
               </div>
             </div>
@@ -691,14 +755,53 @@
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <!-- Annotated Scan Canvas -->
-          <div class="pixel-inset p-2.5 flex flex-col items-center">
+          <!-- Interactive Annotated Scan Canvas + Corner & Sensitivity Controls -->
+          <div class="pixel-inset p-2.5 flex flex-col items-center space-y-2.5">
+            <div class="w-full bg-navy-900 text-cream-50 text-[11px] px-3 py-2 rounded border-2 border-navy-900 flex items-center justify-between gap-2">
+              <span><strong>Tip:</strong> Geser 4 titik biru sudut di gambar jika lingkaran belum pas!</span>
+            </div>
+
             <canvas id="scan-annotated-canvas" class="w-full max-w-[420px] h-auto border-2 border-navy-900 bg-white"></canvas>
-            <div class="flex flex-wrap justify-center gap-3 mt-2 text-[11px]">
+
+            <!-- Sensitivity & Quick Alignment Controls -->
+            <div class="w-full bg-cream-50 border-2 border-navy-900 rounded p-2.5 space-y-2">
+              <div class="flex items-center justify-between text-xs">
+                <label for="scan-sensitivity-slider" class="font-bold uppercase text-navy-900">
+                  Sensitivitas Bacaan:
+                </label>
+                <span id="scan-sensitivity-val" class="font-pixel text-[10px] text-navy-800 bg-skybit-300 px-2 py-0.5 rounded border border-navy-900">
+                  75% (SENSITIF)
+                </span>
+              </div>
+              <input
+                type="range"
+                id="scan-sensitivity-slider"
+                min="20"
+                max="95"
+                value="75"
+                class="pixel-range"
+                oninput="onSensitivityChange(this.value)"
+              />
+              <div class="flex justify-between text-[10px] text-navy-700">
+                <span>Ketat (Tinta Tebal)</span>
+                <span>Normal</span>
+                <span>Sangat Sensitif (Pensil Tipis)</span>
+              </div>
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button type="button" onclick="autoSnapCorners()" class="pixel-btn pixel-btn-sky flex-1 py-1.5 text-[9px]">
+                  DETEKSI ULANG SUDUT
+                </button>
+                <button type="button" onclick="resetCornersToFrame()" class="pixel-btn pixel-btn-cream flex-1 py-1.5 text-[9px]">
+                  RESET KE BINGKAI
+                </button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap justify-center gap-3 text-[11px]">
               <span class="flex items-center gap-1"><span class="w-3 h-3 bg-pixel-green inline-block border border-navy-900"></span> Benar</span>
               <span class="flex items-center gap-1"><span class="w-3 h-3 bg-pixel-red inline-block border border-navy-900"></span> Salah</span>
-              <span class="flex items-center gap-1"><span class="w-3 h-3 bg-skybit-400 inline-block border border-navy-900"></span> NIS</span>
-              <span class="flex items-center gap-1"><span class="w-3 h-3 bg-pixel-amber inline-block border border-navy-900"></span> Kosong/Ganda</span>
+              <span class="flex items-center gap-1"><span class="w-3 h-3 bg-skybit-400 inline-block border border-navy-900"></span> NIS / Sudut</span>
+              <span class="flex items-center gap-1"><span class="w-3 h-3 bg-pixel-amber inline-block border border-navy-900"></span> Kosong</span>
             </div>
           </div>
 
@@ -1678,8 +1781,15 @@
     }
 
     /* ========================================================================
-       5. OMR COMPUTER VISION ENGINE (4-CORNER FIDUCIAL DETECTION & GRADING)
+       5. OMR COMPUTER VISION ENGINE (IMPROVED SENSITIVE + DRAGGABLE CORNERS)
        ======================================================================== */
+    let scanSourceCanvas = null;
+    let scanGrayBuffer = null;
+    let scanCorners = null;       // { tl, tr, bl, br } in source image pixels
+    let draggingCornerKey = null; // 'tl' | 'tr' | 'bl' | 'br' | null
+    let scanSensitivity = 75;     // 20 (strict) .. 95 (very sensitive)
+    let scanFromCameraGuide = false;
+
     function setScanMode(mode) {
       document.getElementById('btn-mode-camera').classList.toggle('active', mode === 'camera');
       document.getElementById('btn-mode-upload').classList.toggle('active', mode === 'upload');
@@ -1706,7 +1816,7 @@
         document.getElementById('btn-start-cam').classList.add('hidden');
         document.getElementById('btn-capture-cam').classList.remove('hidden');
         document.getElementById('btn-stop-cam').classList.remove('hidden');
-        showToast('Kamera aktif. Sejajarkan 4 kotak hitam sudut LJK.', 'info');
+        showToast('Kamera aktif. Paskan 4 kotak hitam LJK ke target biru.', 'info');
       } catch (err) {
         console.error(err);
         showToast('Izin kamera ditolak atau kamera tidak ditemukan.', 'error');
@@ -1730,17 +1840,42 @@
       document.getElementById('btn-stop-cam')?.classList.add('hidden');
     }
 
+    /**
+     * Captures the EXACT visible area of the A4 camera viewport (matching CSS object-cover),
+     * so what the user aligns to the blue guide matches the processed image 1:1.
+     */
     function captureCameraFrame() {
       const video = document.getElementById('camera-video');
+      const viewport = document.getElementById('camera-viewport');
       if (!video || !video.videoWidth) {
         showToast('Kamera belum siap.', 'warning');
         return;
       }
+
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const targetRatio = viewport.clientWidth / Math.max(1, viewport.clientHeight); // ~210/297
+      const videoRatio = vw / vh;
+
+      let sx = 0, sy = 0, sw = vw, sh = vh;
+      if (videoRatio > targetRatio) {
+        // Video is wider than viewport -> crop left/right
+        sw = Math.round(vh * targetRatio);
+        sx = Math.round((vw - sw) / 2);
+      } else {
+        // Video is taller than viewport -> crop top/bottom
+        sh = Math.round(vw / targetRatio);
+        sy = Math.round((vh - sh) / 2);
+      }
+
       const tempCanvas = document.createElement('canvas');
-      tempCanvas.width = video.videoWidth;
-      tempCanvas.height = video.videoHeight;
-      tempCanvas.getContext('2d').drawImage(video, 0, 0);
-      processOMRImage(tempCanvas);
+      const outW = Math.min(1240, sw);
+      const outH = Math.round(outW / targetRatio);
+      tempCanvas.width = outW;
+      tempCanvas.height = outH;
+      tempCanvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+
+      processOMRImage(tempCanvas, '', true);
     }
 
     function handlePhotoUpload(event) {
@@ -1751,8 +1886,7 @@
         const img = new Image();
         img.onload = () => {
           const tempCanvas = document.createElement('canvas');
-          // Scale down extremely large photos for fast processing while preserving detail
-          const maxDim = 1600;
+          const maxDim = 1500;
           let w = img.width;
           let h = img.height;
           if (Math.max(w, h) > maxDim) {
@@ -1763,7 +1897,7 @@
           tempCanvas.width = w;
           tempCanvas.height = h;
           tempCanvas.getContext('2d').drawImage(img, 0, 0, w, h);
-          processOMRImage(tempCanvas);
+          processOMRImage(tempCanvas, '', false);
         };
         img.src = e.target.result;
       };
@@ -1793,58 +1927,101 @@
         const key = appState.answerKeys[i];
         const r = Math.random();
         if (key && r < 0.78) {
-          simAnswers.push(key); // 78% chance correct
+          simAnswers.push(key);
         } else if (r < 0.96) {
           simAnswers.push(opts[Math.floor(Math.random() * opts.length)]);
         } else {
-          simAnswers.push(''); // 4% blank
+          simAnswers.push('');
         }
       }
 
       const simCanvas = document.createElement('canvas');
       drawOMRSheet(simCanvas, { name: randomName, nis: randomNIS, answers: simAnswers });
-      processOMRImage(simCanvas, randomName);
+      processOMRImage(simCanvas, randomName, false);
       showToast('Simulasi pindai OMR berhasil dijalankan!', 'success');
     }
 
     /**
-     * Detects the centroid of the dark fiducial square inside a corner search window.
+     * Smart Fiducial Detector: Searches a corner quadrant for a compact dark square
+     * surrounded by lighter paper (ignores dark desk edges or large KOP headers).
      */
-    function findCornerFiducial(gray, w, h, x0, y0, x1, y1) {
-      // Find local minimum brightness in the search box
-      let minVal = 255;
-      let sumVal = 0;
-      let count = 0;
-      for (let y = y0; y < y1; y += 2) {
-        for (let x = x0; x < x1; x += 2) {
-          const v = gray[y * w + x];
-          if (v < minVal) minVal = v;
-          sumVal += v;
-          count++;
-        }
-      }
-      const meanVal = sumVal / Math.max(1, count);
-      const thresh = minVal + (meanVal - minVal) * 0.35;
-      if (meanVal - minVal < 40) return null; // Not enough contrast
+    function findCornerFiducialSmart(gray, w, h, x0, y0, x1, y1, cornerType) {
+      const estSize = Math.max(10, Math.round(w * (FID_SIZE / SHEET_W)));
+      const half = Math.max(4, Math.floor(estSize * 0.4));
+      const ring = Math.max(8, Math.floor(estSize * 0.85));
+      const step = Math.max(3, Math.floor(estSize / 6));
 
-      // Compute centroid of dark pixels (preferring outermost dark cluster)
-      let sx = 0, sy = 0, darkCount = 0;
-      for (let y = y0; y < y1; y++) {
-        for (let x = x0; x < x1; x++) {
-          if (gray[y * w + x] < thresh) {
-            sx += x;
-            sy += y;
-            darkCount++;
+      let bestScore = -999;
+      let bestPt = null;
+
+      for (let y = y0 + ring; y < y1 - ring; y += step) {
+        for (let x = x0 + ring; x < x1 - ring; x += step) {
+          // Sample 5 points inside the candidate dark square
+          const cVal = (
+            gray[y * w + x] +
+            gray[(y - half) * w + (x - half)] +
+            gray[(y - half) * w + (x + half)] +
+            gray[(y + half) * w + (x - half)] +
+            gray[(y + half) * w + (x + half)]
+          ) / 5;
+
+          if (cVal > 135) continue; // Center must be reasonably dark
+
+          // Sample 4 points on the white paper ring around the square
+          const rVal = (
+            gray[(y - ring) * w + x] +
+            gray[(y + ring) * w + x] +
+            gray[y * w + (x - ring)] +
+            gray[y * w + (x + ring)]
+          ) / 4;
+
+          const contrast = rVal - cVal;
+          if (contrast < 35) continue;
+
+          // Slight preference for points closer to the expected corner
+          let distPenalty = 0;
+          if (cornerType === 'tl') distPenalty = (x - x0 + y - y0) * 0.04;
+          if (cornerType === 'tr') distPenalty = (x1 - x + y - y0) * 0.04;
+          if (cornerType === 'bl') distPenalty = (x - x0 + y1 - y) * 0.04;
+          if (cornerType === 'br') distPenalty = (x1 - x + y1 - y) * 0.04;
+
+          const score = contrast - distPenalty;
+          if (score > bestScore) {
+            bestScore = score;
+            bestPt = { x, y };
           }
         }
       }
-      if (darkCount < 35) return null;
-      return { x: sx / darkCount, y: sy / darkCount };
+
+      if (!bestPt) return null;
+
+      // Refine centroid locally around bestPt
+      const refineR = Math.round(estSize * 0.65);
+      const localThresh = gray[bestPt.y * w + bestPt.x] + 45;
+      let sx = 0, sy = 0, cnt = 0;
+      for (let y = Math.max(0, bestPt.y - refineR); y <= Math.min(h - 1, bestPt.y + refineR); y++) {
+        for (let x = Math.max(0, bestPt.x - refineR); x <= Math.min(w - 1, bestPt.x + refineR); x++) {
+          if (gray[y * w + x] <= localThresh) {
+            sx += x;
+            sy += y;
+            cnt++;
+          }
+        }
+      }
+      return cnt > 15 ? { x: sx / cnt, y: sy / cnt } : bestPt;
+    }
+
+    function getDefaultFrameCorners(w, h) {
+      return {
+        tl: { x: w * (FID_X0 / SHEET_W), y: h * (FID_Y0 / SHEET_H) },
+        tr: { x: w * ((SHEET_W - FID_X0) / SHEET_W), y: h * (FID_Y0 / SHEET_H) },
+        bl: { x: w * (FID_X0 / SHEET_W), y: h * ((SHEET_H - FID_Y0) / SHEET_H) },
+        br: { x: w * ((SHEET_W - FID_X0) / SHEET_W), y: h * ((SHEET_H - FID_Y0) / SHEET_H) }
+      };
     }
 
     /**
-     * Bilinear mapping from normalized sheet coords (u, v) to image coords (x, y)
-     * given the 4 detected corner fiducials (tl, tr, bl, br).
+     * Bilinear mapping from normalized sheet coords (u, v) to image coords (x, y).
      */
     function mapUV(u, v, tl, tr, bl, br) {
       const topX = tl.x + (tr.x - tl.x) * u;
@@ -1858,86 +2035,157 @@
     }
 
     /**
-     * Measures average darkness (0 = white, 255 = pure black) inside a circular bubble.
+     * Robust bubble brightness sampler: checks center + 4 tiny micro-offsets (±22% radius)
+     * so even slightly tilted/curved paper still locks onto the darkened pencil/pen fill!
+     * Returns average grayscale value (0 = black, 255 = white).
      */
-    function sampleBubbleDarkness(gray, w, h, cx, cy, r) {
-      const rInt = Math.max(2, Math.round(r * 0.65));
+    function sampleBubbleGrayRobust(gray, w, h, cx, cy, r) {
+      const rInt = Math.max(2, Math.round(r * 0.58));
       const rSq = rInt * rInt;
-      let darkSum = 0;
-      let count = 0;
-      const ix0 = Math.max(0, Math.round(cx) - rInt);
-      const ix1 = Math.min(w - 1, Math.round(cx) + rInt);
-      const iy0 = Math.max(0, Math.round(cy) - rInt);
-      const iy1 = Math.min(h - 1, Math.round(cy) + rInt);
+      const jitter = Math.max(1, Math.round(r * 0.22));
+      const offsets = [
+        [0, 0],
+        [-jitter, 0], [jitter, 0],
+        [0, -jitter], [0, jitter]
+      ];
 
-      for (let y = iy0; y <= iy1; y++) {
-        const dy = y - cy;
-        for (let x = ix0; x <= ix1; x++) {
-          const dx = x - cx;
-          if (dx * dx + dy * dy <= rSq) {
-            darkSum += (255 - gray[y * w + x]);
-            count++;
+      let darkestMean = 255;
+      for (const [ox, oy] of offsets) {
+        const tx = cx + ox;
+        const ty = cy + oy;
+        let sum = 0, cnt = 0;
+        const ix0 = Math.max(0, Math.round(tx) - rInt);
+        const ix1 = Math.min(w - 1, Math.round(tx) + rInt);
+        const iy0 = Math.max(0, Math.round(ty) - rInt);
+        const iy1 = Math.min(h - 1, Math.round(ty) + rInt);
+
+        for (let y = iy0; y <= iy1; y++) {
+          const dy = y - ty;
+          for (let x = ix0; x <= ix1; x++) {
+            const dx = x - tx;
+            if (dx * dx + dy * dy <= rSq) {
+              sum += gray[y * w + x];
+              cnt++;
+            }
           }
         }
+        if (cnt > 0) {
+          const mean = sum / cnt;
+          if (mean < darkestMean) darkestMean = mean;
+        }
       }
-      return count > 0 ? darkSum / count : 0;
+      return darkestMean;
     }
 
     /**
-     * Core OMR Image Processor: Detects 4 fiducials, reads NIS & PG bubbles,
-     * scores against answer keys, and renders visual overlay.
+     * Entry point when an image is captured, uploaded, or simulated.
      */
-    function processOMRImage(sourceCanvas, suggestedName = '') {
+    function processOMRImage(sourceCanvas, suggestedName = '', fromCameraGuide = false) {
+      scanSourceCanvas = sourceCanvas;
+      scanFromCameraGuide = fromCameraGuide;
+
       const w = sourceCanvas.width;
       const h = sourceCanvas.height;
-      const srcCtx = sourceCanvas.getContext('2d');
-      const imgData = srcCtx.getImageData(0, 0, w, h);
-      const data = imgData.data;
+      const data = sourceCanvas.getContext('2d').getImageData(0, 0, w, h).data;
 
-      // Convert to grayscale buffer
-      const gray = new Uint8Array(w * h);
+      // Convert to grayscale buffer once
+      scanGrayBuffer = new Uint8Array(w * h);
       for (let i = 0, j = 0; i < data.length; i += 4, j++) {
-        gray[j] = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+        scanGrayBuffer[j] = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
       }
 
-      // 1. Detect 4 Corner Fiducials in corner 18% windows
-      const winW = Math.floor(w * 0.18);
-      const winH = Math.floor(h * 0.14);
-      let tl = findCornerFiducial(gray, w, h, 0, 0, winW, winH);
-      let tr = findCornerFiducial(gray, w, h, w - winW, 0, w, winH);
-      let bl = findCornerFiducial(gray, w, h, 0, h - winH, winW, h);
-      let br = findCornerFiducial(gray, w, h, w - winW, h - winH, w, h);
+      // Detect 4 corner fiducials (wider 28% search window for uploaded photos)
+      const winRatioX = fromCameraGuide ? 0.20 : 0.28;
+      const winRatioY = fromCameraGuide ? 0.18 : 0.24;
+      const winW = Math.floor(w * winRatioX);
+      const winH = Math.floor(h * winRatioY);
 
-      let fiducialsFound = Boolean(tl && tr && bl && br);
-      if (!fiducialsFound) {
-        // Graceful fallback to standard A4 proportion bounds
-        tl = { x: w * (FID_X0 / SHEET_W), y: h * (FID_Y0 / SHEET_H) };
-        tr = { x: w * ((SHEET_W - FID_X0) / SHEET_W), y: h * (FID_Y0 / SHEET_H) };
-        bl = { x: w * (FID_X0 / SHEET_W), y: h * ((SHEET_H - FID_Y0) / SHEET_H) };
-        br = { x: w * ((SHEET_W - FID_X0) / SHEET_W), y: h * ((SHEET_H - FID_Y0) / SHEET_H) };
+      const tl = findCornerFiducialSmart(scanGrayBuffer, w, h, 0, 0, winW, winH, 'tl');
+      const tr = findCornerFiducialSmart(scanGrayBuffer, w, h, w - winW, 0, w, winH, 'tr');
+      const bl = findCornerFiducialSmart(scanGrayBuffer, w, h, 0, h - winH, winW, h, 'bl');
+      const br = findCornerFiducialSmart(scanGrayBuffer, w, h, w - winW, h - winH, w, h, 'br');
+
+      const defaults = getDefaultFrameCorners(w, h);
+      const detectedCount = [tl, tr, bl, br].filter(Boolean).length;
+      scanCorners = {
+        tl: tl || defaults.tl,
+        tr: tr || defaults.tr,
+        bl: bl || defaults.bl,
+        br: br || defaults.br
+      };
+
+      const badge = document.getElementById('scan-confidence-badge');
+      if (detectedCount === 4) {
+        badge.textContent = '4 SUDUT TERDETEKSI';
+        badge.className = 'pixel-badge bg-pixel-green text-cream-50';
+      } else if (detectedCount > 0) {
+        badge.textContent = `${detectedCount}/4 SUDUT • GESER JIKA PERLU`;
+        badge.className = 'pixel-badge bg-pixel-amber text-navy-900';
+      } else {
+        badge.textContent = 'SESUAIKAN 4 TITIK SUDUT';
+        badge.className = 'pixel-badge bg-skybit-300 text-navy-900';
       }
 
+      currentScan = {
+        nis: '',
+        name: suggestedName || `Siswa ${appState.students.length + 1}`,
+        answers: [],
+        fiducialsFound: detectedCount === 4
+      };
+
+      document.getElementById('scan-student-name').value = currentScan.name;
+
+      evaluateAndRenderScan(false);
+
+      const panel = document.getElementById('scan-result-panel');
+      panel.classList.remove('hidden');
+      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    /**
+     * Evaluates bubbles using current `scanCorners` and `scanSensitivity`,
+     * and redraws the annotated canvas + draggable corner handles.
+     */
+    function evaluateAndRenderScan(isDragging = false) {
+      if (!scanSourceCanvas || !scanGrayBuffer || !scanCorners || !currentScan) return;
+
+      const w = scanSourceCanvas.width;
+      const h = scanSourceCanvas.height;
+      const { tl, tr, bl, br } = scanCorners;
       const layout = computeSheetLayout();
       const mappedW = Math.hypot(tr.x - tl.x, tr.y - tl.y);
 
-      // Prepare annotated preview canvas
       const annCanvas = document.getElementById('scan-annotated-canvas');
-      annCanvas.width = w;
-      annCanvas.height = h;
+      if (annCanvas.width !== w || annCanvas.height !== h) {
+        annCanvas.width = w;
+        annCanvas.height = h;
+      }
       const annCtx = annCanvas.getContext('2d');
-      annCtx.drawImage(sourceCanvas, 0, 0);
+      annCtx.drawImage(scanSourceCanvas, 0, 0);
 
-      // Highlight detected fiducials
+      // Draw translucent quad connecting the 4 corners
       annCtx.strokeStyle = '#64B5F6';
-      annCtx.lineWidth = Math.max(3, w * 0.004);
-      [tl, tr, bl, br].forEach(pt => {
-        annCtx.strokeRect(pt.x - 18, pt.y - 18, 36, 36);
-      });
+      annCtx.lineWidth = Math.max(3, w * 0.0035);
+      annCtx.beginPath();
+      annCtx.moveTo(tl.x, tl.y);
+      annCtx.lineTo(tr.x, tr.y);
+      annCtx.lineTo(br.x, br.y);
+      annCtx.lineTo(bl.x, bl.y);
+      annCtx.closePath();
+      annCtx.stroke();
 
-      // 2. Read NIS Digits
+      // Convert sensitivity slider (20..95) into adaptive darkness drop threshold
+      // At 75 (default sensitive): minAbsDrop = 16, minRelDrop = 0.11
+      // At 95 (ultra sensitive):   minAbsDrop = 9,  minRelDrop = 0.06
+      // At 20 (strict):            minAbsDrop = 45, minRelDrop = 0.28
+      const normSens = (scanSensitivity - 20) / 75; // 0..1
+      const minAbsDrop = 45 - normSens * 36;        // 45 down to 9
+      const minRelDrop = 0.28 - normSens * 0.22;    // 0.28 down to 0.06
+
+      // 1. Read NIS Digits
       let detectedNIS = '';
       layout.nisBubbles.forEach(colBubbles => {
-        const scores = colBubbles.map(b => {
+        const samples = colBubbles.map(b => {
           const pt = mapUV(b.u, b.v, tl, tr, bl, br);
           const rPx = b.ru * mappedW;
           return {
@@ -1945,15 +2193,31 @@
             x: pt.x,
             y: pt.y,
             r: rPx,
-            darkness: sampleBubbleDarkness(gray, w, h, pt.x, pt.y, rPx)
+            grayVal: isDragging ? 255 : sampleBubbleGrayRobust(scanGrayBuffer, w, h, pt.x, pt.y, rPx)
           };
         });
 
-        const sorted = [...scores].sort((a, b) => b.darkness - a.darkness);
-        const best = sorted[0];
-        const baseline = sorted[sorted.length - 1].darkness;
+        if (isDragging) {
+          // While dragging, draw faint alignment guide dots
+          annCtx.strokeStyle = 'rgba(100, 181, 246, 0.55)';
+          annCtx.lineWidth = 1.5;
+          samples.forEach(s => {
+            annCtx.beginPath();
+            annCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+            annCtx.stroke();
+          });
+          return;
+        }
 
-        if (best.darkness - baseline > 45 && best.darkness > 75) {
+        // Lightest bubbles in the column represent local empty-bubble paper brightness
+        const sortedByDark = [...samples].sort((a, b) => a.grayVal - b.grayVal); // lowest grayVal = darkest
+        const best = sortedByDark[0];
+        // Median of the 5 lightest bubbles as robust local white baseline
+        const whiteRef = sortedByDark[Math.floor(sortedByDark.length * 0.7)].grayVal;
+        const absDrop = whiteRef - best.grayVal;
+        const relDrop = absDrop / Math.max(40, whiteRef);
+
+        if (absDrop >= minAbsDrop && relDrop >= minRelDrop) {
           detectedNIS += String(best.digit);
           annCtx.beginPath();
           annCtx.arc(best.x, best.y, best.r * 1.25, 0, Math.PI * 2);
@@ -1965,10 +2229,10 @@
         }
       });
 
-      // 3. Read Multiple Choice Answers
+      // 2. Read Multiple Choice Answers
       const detectedAnswers = [];
       layout.qBubbles.forEach((qObj, idx) => {
-        const optScores = qObj.options.map(opt => {
+        const samples = qObj.options.map(opt => {
           const pt = mapUV(opt.u, opt.v, tl, tr, bl, br);
           const rPx = opt.ru * mappedW;
           return {
@@ -1976,27 +2240,41 @@
             x: pt.x,
             y: pt.y,
             r: rPx,
-            darkness: sampleBubbleDarkness(gray, w, h, pt.x, pt.y, rPx)
+            grayVal: isDragging ? 255 : sampleBubbleGrayRobust(scanGrayBuffer, w, h, pt.x, pt.y, rPx)
           };
         });
 
-        const sorted = [...optScores].sort((a, b) => b.darkness - a.darkness);
-        const best = sorted[0];
-        const second = sorted[1];
-        const baseline = sorted[sorted.length - 1].darkness;
-
-        // Check if bubble is filled clearly above empty baseline
-        const isFilled = (best.darkness - baseline > 42) && (best.darkness > 72);
-        // Check double-marked bubble
-        const isDouble = isFilled && second && (second.darkness - baseline > 42) && (best.darkness - second.darkness < 25);
-
-        let chosen = '';
-        if (isFilled && !isDouble) {
-          chosen = best.letter;
+        if (isDragging) {
+          // Fast live guide circles while dragging corners
+          annCtx.strokeStyle = 'rgba(46, 158, 107, 0.65)';
+          annCtx.lineWidth = 1.8;
+          samples.forEach(s => {
+            annCtx.beginPath();
+            annCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+            annCtx.stroke();
+          });
+          return;
         }
+
+        const sortedByDark = [...samples].sort((a, b) => a.grayVal - b.grayVal);
+        const best = sortedByDark[0];
+        const second = sortedByDark[1];
+        // Average of the 2 lightest options in the row = local empty bubble baseline
+        const lightestA = sortedByDark[sortedByDark.length - 1].grayVal;
+        const lightestB = sortedByDark[Math.max(0, sortedByDark.length - 2)].grayVal;
+        const whiteRef = (lightestA + lightestB) / 2;
+
+        const absDrop = whiteRef - best.grayVal;
+        const relDrop = absDrop / Math.max(40, whiteRef);
+        const secondDrop = second ? (whiteRef - second.grayVal) : 0;
+
+        const isFilled = (absDrop >= minAbsDrop) && (relDrop >= minRelDrop);
+        // Only treat as double-marked if second bubble is almost equally dark as the darkest
+        const isDouble = isFilled && second && (secondDrop >= minAbsDrop * 1.15) && ((second.grayVal - best.grayVal) < 10);
+
+        const chosen = (isFilled && !isDouble) ? best.letter : '';
         detectedAnswers.push(chosen);
 
-        // Draw visual feedback on canvas
         const key = appState.answerKeys[idx] || '';
         if (chosen) {
           const isCorrect = key && chosen === key;
@@ -2006,45 +2284,147 @@
           annCtx.lineWidth = Math.max(3, w * 0.0035);
           annCtx.stroke();
 
-          // If wrong, also highlight the correct key bubble lightly in green
           if (!isCorrect && key) {
-            const keyBubble = optScores.find(o => o.letter === key);
+            const keyBubble = samples.find(o => o.letter === key);
             if (keyBubble) {
               annCtx.beginPath();
               annCtx.arc(keyBubble.x, keyBubble.y, keyBubble.r * 1.15, 0, Math.PI * 2);
-              annCtx.strokeStyle = 'rgba(46, 158, 107, 0.7)';
+              annCtx.strokeStyle = 'rgba(46, 158, 107, 0.8)';
               annCtx.setLineDash([4, 4]);
               annCtx.stroke();
               annCtx.setLineDash([]);
             }
           }
         } else {
-          // Blank or double-marked indicator
+          // Subtle amber outline on darkest candidate to show alignment even when blank
           annCtx.beginPath();
-          annCtx.arc(best.x, best.y, best.r * 1.1, 0, Math.PI * 2);
-          annCtx.strokeStyle = '#E09F3E';
-          annCtx.lineWidth = Math.max(2, w * 0.0025);
+          annCtx.arc(best.x, best.y, best.r * 1.05, 0, Math.PI * 2);
+          annCtx.strokeStyle = 'rgba(224, 159, 62, 0.75)';
+          annCtx.lineWidth = Math.max(2, w * 0.0022);
           annCtx.stroke();
         }
       });
 
-      // Store in temporary currentScan object & show verification panel
-      currentScan = {
-        nis: detectedNIS,
-        name: suggestedName || `Siswa ${appState.students.length + 1}`,
-        answers: detectedAnswers,
-        fiducialsFound
+      // 3. Draw 4 Large Draggable Corner Handles
+      const handleR = Math.max(22, w * 0.026);
+      const cornerList = [
+        { key: 'tl', pt: tl, label: '1' },
+        { key: 'tr', pt: tr, label: '2' },
+        { key: 'bl', pt: bl, label: '3' },
+        { key: 'br', pt: br, label: '4' }
+      ];
+      cornerList.forEach(({ key, pt, label }) => {
+        const isActive = draggingCornerKey === key;
+        annCtx.beginPath();
+        annCtx.arc(pt.x, pt.y, handleR, 0, Math.PI * 2);
+        annCtx.fillStyle = isActive ? 'rgba(224, 159, 62, 0.85)' : 'rgba(100, 181, 246, 0.55)';
+        annCtx.fill();
+        annCtx.strokeStyle = '#101D35';
+        annCtx.lineWidth = Math.max(3, w * 0.004);
+        annCtx.stroke();
+
+        // Crosshair inside handle
+        annCtx.beginPath();
+        annCtx.moveTo(pt.x - handleR * 0.65, pt.y);
+        annCtx.lineTo(pt.x + handleR * 0.65, pt.y);
+        annCtx.moveTo(pt.x, pt.y - handleR * 0.65);
+        annCtx.lineTo(pt.x, pt.y + handleR * 0.65);
+        annCtx.strokeStyle = '#FFFFFF';
+        annCtx.lineWidth = Math.max(2, w * 0.0025);
+        annCtx.stroke();
+      });
+
+      if (!isDragging) {
+        currentScan.nis = detectedNIS;
+        currentScan.answers = detectedAnswers;
+        document.getElementById('scan-student-nis').value = detectedNIS;
+        updateCurrentScanUI();
+      }
+    }
+
+    function onSensitivityChange(val) {
+      scanSensitivity = Number(val);
+      let tag = 'NORMAL';
+      if (scanSensitivity >= 85) tag = 'SANGAT SENSITIF';
+      else if (scanSensitivity >= 65) tag = 'SENSITIF';
+      else if (scanSensitivity <= 40) tag = 'KETAT';
+      document.getElementById('scan-sensitivity-val').textContent = `${scanSensitivity}% (${tag})`;
+      evaluateAndRenderScan(false);
+    }
+
+    function autoSnapCorners() {
+      if (!scanSourceCanvas) return;
+      processOMRImage(scanSourceCanvas, document.getElementById('scan-student-name').value.trim(), scanFromCameraGuide);
+      showToast('Deteksi ulang 4 sudut selesai.', 'info');
+    }
+
+    function resetCornersToFrame() {
+      if (!scanSourceCanvas) return;
+      scanCorners = getDefaultFrameCorners(scanSourceCanvas.width, scanSourceCanvas.height);
+      evaluateAndRenderScan(false);
+      showToast('4 titik sudut dikembalikan ke bingkai standar.', 'info');
+    }
+
+    /**
+     * Pointer/Touch Drag Interaction for the 4 Corner Handles on `#scan-annotated-canvas`.
+     */
+    function initCornerDragHandlers() {
+      const canvas = document.getElementById('scan-annotated-canvas');
+      if (!canvas) return;
+
+      const getCanvasPoint = (evt) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / Math.max(1, rect.width);
+        const scaleY = canvas.height / Math.max(1, rect.height);
+        return {
+          x: (evt.clientX - rect.left) * scaleX,
+          y: (evt.clientY - rect.top) * scaleY
+        };
       };
 
-      document.getElementById('scan-confidence-badge').textContent =
-        fiducialsFound ? '4 SUDUT TERDETEKSI' : 'MODE FALLBACK';
-      document.getElementById('scan-student-nis').value = currentScan.nis;
-      document.getElementById('scan-student-name').value = currentScan.name;
+      canvas.addEventListener('pointerdown', (evt) => {
+        if (!scanCorners) return;
+        const pt = getCanvasPoint(evt);
+        const hitRadius = Math.max(48, canvas.width * 0.075);
+        let closestKey = null;
+        let minDist = hitRadius;
 
-      updateCurrentScanUI();
-      const panel = document.getElementById('scan-result-panel');
-      panel.classList.remove('hidden');
-      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        for (const key of ['tl', 'tr', 'bl', 'br']) {
+          const d = Math.hypot(pt.x - scanCorners[key].x, pt.y - scanCorners[key].y);
+          if (d < minDist) {
+            minDist = d;
+            closestKey = key;
+          }
+        }
+
+        if (closestKey) {
+          draggingCornerKey = closestKey;
+          canvas.setPointerCapture(evt.pointerId);
+          evt.preventDefault();
+          evaluateAndRenderScan(true);
+        }
+      });
+
+      canvas.addEventListener('pointermove', (evt) => {
+        if (!draggingCornerKey || !scanCorners) return;
+        const pt = getCanvasPoint(evt);
+        scanCorners[draggingCornerKey] = {
+          x: Math.max(0, Math.min(canvas.width, pt.x)),
+          y: Math.max(0, Math.min(canvas.height, pt.y))
+        };
+        evt.preventDefault();
+        evaluateAndRenderScan(true);
+      });
+
+      const finishDrag = (evt) => {
+        if (!draggingCornerKey) return;
+        draggingCornerKey = null;
+        try { canvas.releasePointerCapture(evt.pointerId); } catch (_) {}
+        evaluateAndRenderScan(false);
+      };
+
+      canvas.addEventListener('pointerup', finishDrag);
+      canvas.addEventListener('pointercancel', finishDrag);
     }
 
     /**
@@ -2600,6 +2980,7 @@
       renderAnswerKeyGrid();
       renderSheetPreview();
       updateHeaderStatus();
+      initCornerDragHandlers();
     });
   </script>
 </body>
